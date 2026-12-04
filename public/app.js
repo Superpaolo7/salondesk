@@ -233,6 +233,9 @@ const ROUTES = [
   [/^reports$/, 'more', pageReports],
   [/^services$/, 'more', pageServices],
   [/^stock$/, 'more', pageStock],
+  [/^stock-count$/, 'more', pageCounts],
+  [/^stock-count\/(\d+)$/, 'more', pageCount],
+  [/^stock-report$/, 'more', pageStockReport],
   [/^staff$/, 'more', pageStaff],
   [/^users$/, 'more', pageUsers],
   [/^settings$/, 'more', pageSettings],
@@ -287,7 +290,7 @@ async function pageHome() {
     </div>
     ${d.low_stock?.length ? `<div class="card"><h2>สินค้าใกล้หมด <a href="#stock?f=low" class="chip warn">${d.low_stock.length} รายการ ›</a></h2>
       <div class="list">${d.low_stock.map((p) => `<div class="row" onclick="productSheet(${p.id})"><div class="main"><div class="title">${esc(p.name)}</div>
-      <div class="meta">${p.kind === 'retail' ? 'สินค้าขาย' : 'ของใช้ในร้าน'} · จุดสั่งซื้อ ${p.reorder_level}</div></div><span class="chip ${p.stock ? 'warn' : 'bad'}">เหลือ ${p.stock} ${esc(p.unit)}</span></div>`).join('')}</div></div>` : ''}`;
+      <div class="meta">${p.kind === 'retail' ? 'สินค้าขาย' : 'ของใช้ในร้าน'} · จุดสั่งซื้อ ${p.reorder_level} ${esc(p.unit)}</div></div><span class="chip ${p.stock ? 'warn' : 'bad'}">เหลือ ${fmtStock(p)}</span></div>`).join('')}</div></div>` : ''}`;
 }
 
 async function onboardingCard() {
@@ -554,7 +557,7 @@ async function pagePos() {
       <div class="card"><h2>รายการ</h2>
         <div data-lines></div>
         <select data-add><option value="">+ เพิ่มบริการ…</option>${services.map((s) => `<option value="${s.id}">${esc(s.name)} — ${priceText(s)}</option>`).join('')}</select>
-        ${pos.products.length ? `<select data-addp style="margin-top:8px"><option value="">+ เพิ่มสินค้า…</option>${pos.products.map((p) => `<option value="${p.id}" ${p.stock ? '' : 'disabled'}>${esc(p.name)} — ${money(p.price)} ฿ (เหลือ ${p.stock})</option>`).join('')}</select>` : ''}
+        ${pos.products.length ? `<select data-addp style="margin-top:8px"><option value="">+ เพิ่มสินค้า…</option>${pos.products.map((p) => `<option value="${p.id}" ${packsOf(p) ? '' : 'disabled'}>${esc(p.name)} — ${money(p.price)} ฿ (เหลือ ${packsOf(p)} ${esc(p.unit)})</option>`).join('')}</select>` : ''}
       </div>
       <div class="card"><h2>ชำระเงิน</h2>
         <label class="field"><span>ส่วนลดท้ายบิล (บาท)</span><input type="number" name="bill_discount" min="0" step="1" value="0" inputmode="numeric"></label>
@@ -566,7 +569,7 @@ async function pagePos() {
     </form>`;
 }
 function newProductLine(p, staffId = null) {
-  return { product_id: p.id, name: p.name, mode: 'product', min: p.price, max: p.price, unit_price: p.price, qty: 1, stock: p.stock, unit: p.unit, discount: 0, staff_id: staffId };
+  return { product_id: p.id, name: p.name, mode: 'product', min: p.price, max: p.price, unit_price: p.price, qty: 1, stock: packsOf(p), unit: p.unit, discount: 0, staff_id: staffId };
 }
 function newLine(s, staffId = null) {
   return { qty: 1, service_id: s.id, name: s.name, mode: s.price_mode, min: s.price_min, max: s.price_max, unit_price: s.price_mode === 'range' ? null : s.price_min, discount: 0, staff_id: staffId };
@@ -589,7 +592,7 @@ function mountPos() {
   const addp = form.querySelector('[data-addp]');
   if (addp) addp.onchange = () => {
     const p = pos.products.find((x) => x.id === Number(addp.value));
-    if (p) { const ex = pos.items.find((l) => l.product_id === p.id); if (ex) ex.qty = Math.min(ex.qty + 1, p.stock); else pos.items.push(newProductLine(p)); }
+    if (p) { const ex = pos.items.find((l) => l.product_id === p.id); if (ex) ex.qty = Math.min(ex.qty + 1, packsOf(p)); else pos.items.push(newProductLine(p)); }
     addp.value = ''; drawLines();
   };
   form.bill_discount.oninput = drawTotals;
@@ -763,7 +766,7 @@ async function pageServices() {
     ${isOwner() ? `<button class="btn primary block" style="margin-bottom:12px" onclick="serviceForm()">+ เพิ่มบริการ</button>` : ''}
     ${cats.map((c) => `<div class="card"><h2>${esc(c)}</h2><div class="list">${all.filter((s) => s.category === c).map((s) => `
       <div class="row" ${isOwner() ? `onclick="serviceForm(window._svcs.find(x=>x.id===${s.id}))"` : ''}><div class="main"><div class="title">${esc(s.name)}</div>
-      <div class="meta">${s.duration_min} นาที · ${s.price_mode === 'range' ? 'ช่วงราคา' : 'ราคาคงที่'}</div></div>
+      <div class="meta">${s.duration_min} นาที · ${s.price_mode === 'range' ? 'ช่วงราคา' : 'ราคาคงที่'}${s.material_count ? ` · วัสดุ ${s.material_count} รายการ ≈ ${money(Math.round(s.material_cost || 0))} ฿/ครั้ง` : ''}</div></div>
       ${s.active ? `<b>${priceText(s)}</b>` : '<span class="chip muted">ปิดใช้</span>'}</div>`).join('')}</div></div>`).join('') || '<div class="empty">ยังไม่มีบริการ</div>'}`;
 }
 function serviceForm(s = null) {
@@ -778,15 +781,46 @@ function serviceForm(s = null) {
     <label class="field"><span>ระยะเวลา (นาที) <b>*</b></span><input name="duration_min" type="number" min="5" max="720" step="5" required inputmode="numeric" value="${s?.duration_min ?? 30}">
       <div class="hint">ใช้คำนวณเวลาสิ้นสุดนัดหมายและตรวจคิวช่างชนกัน</div></label>
     ${s ? `<label class="checks"><label><input type="checkbox" name="active" ${s.active ? 'checked' : ''}> เปิดใช้งาน</label></label>` : ''}
+    <div class="field" style="margin-top:12px"><span>วัสดุที่ใช้ต่อ 1 ครั้ง (ตัดสต็อกอัตโนมัติเมื่อปิดบิล)</span>
+      <div data-mats class="list"></div>
+      <select data-addmat style="margin-top:6px"><option value="">+ เพิ่มวัสดุ…</option></select>
+      <div class="hint" data-matcost></div></div>
     <div class="actions" style="margin-top:12px"><button type="button" class="btn" onclick="closeSheet()">ยกเลิก</button><button class="btn primary" type="submit">บันทึก</button></div></form>`,
-  (p) => {
+  async (p) => {
     const f = p.querySelector('form');
+    const [{ products }, mats] = await Promise.all([api('GET', '/products'), s ? api('GET', `/services/${s.id}/materials`) : { materials: [] }]);
+    const recipe = mats.materials.map((m) => ({ product_id: m.product_id, qty: m.qty }));
+    const prodById = new Map(products.map((x) => [x.id, x]));
+    const addSel = f.querySelector('[data-addmat]');
+    addSel.innerHTML += products.map((x) => `<option value="${x.id}">${esc(x.name)} (${x.kind === 'supply' ? 'ของใช้' : 'สินค้า'} · ${esc(baseUnit(x))})</option>`).join('');
+    const drawMats = () => {
+      const box = f.querySelector('[data-mats]');
+      box.innerHTML = recipe.length ? recipe.map((m, i) => { const x = prodById.get(m.product_id) || { name: '(ไม่พบสินค้า)', unit: '', pack_size: 1, cost: 0 }; return `<div class="row" style="cursor:default">
+        <div class="main"><div class="title">${esc(x.name)}</div><div class="meta">≈ ${(m.qty * (x.cost || 0) / (x.pack_size || 1)).toFixed(2)} ฿</div></div>
+        <input type="number" min="1" value="${m.qty}" data-mq="${i}" style="width:90px;min-height:36px" inputmode="numeric"> <span class="hint">${esc(baseUnit(x))}</span>
+        <button type="button" class="x" data-mx="${i}">✕</button></div>`; }).join('') : '<div class="hint">ยังไม่มี — เช่น ทำสี: ไฮโดรเจน 60 ml + สีย้อม 1 หลอด</div>';
+      box.querySelectorAll('[data-mq]').forEach((inp) => (inp.oninput = () => { recipe[inp.dataset.mq].qty = Math.max(1, Number(inp.value) || 1); costLine(); }));
+      box.querySelectorAll('[data-mx]').forEach((b) => (b.onclick = () => { recipe.splice(b.dataset.mx, 1); drawMats(); }));
+      costLine();
+    };
+    const costLine = () => {
+      const c = recipe.reduce((a, m) => { const x = prodById.get(m.product_id); return a + (x ? m.qty * x.cost / x.pack_size : 0); }, 0);
+      f.querySelector('[data-matcost]').textContent = recipe.length ? `ต้นทุนวัสดุประมาณ ${c.toFixed(2)} บาท/ครั้ง (คิดจากราคาทุนล่าสุด)` : '';
+    };
+    addSel.onchange = () => {
+      const id = Number(addSel.value); addSel.value = '';
+      if (!id || recipe.some((m) => m.product_id === id)) return;
+      const x = prodById.get(id); recipe.push({ product_id: id, qty: x.pack_size > 1 ? Math.max(1, Math.round(x.pack_size / 20)) : 1 }); drawMats();
+    };
+    drawMats();
     const setMode = (m) => { f.price_mode.value = m; f.querySelectorAll('[data-v]').forEach((b) => b.classList.toggle('on', b.dataset.v === m)); f.querySelector('[data-max]').hidden = m !== 'range'; f.querySelector('[data-l]').innerHTML = (m === 'range' ? 'ราคาต่ำสุด' : 'ราคา (บาท)') + ' <b>*</b>'; };
     f.querySelectorAll('[data-v]').forEach((b) => (b.onclick = () => setMode(b.dataset.v)));
     setMode(f.price_mode.value);
     bindSubmit(f, async (d) => {
       const body = { ...d, active: s ? !!f.active?.checked : true };
-      if (s) await api('PUT', `/services/${s.id}`, body); else await api('POST', '/services', body);
+      let id = s?.id;
+      if (s) await api('PUT', `/services/${s.id}`, body); else id = (await api('POST', '/services', body)).id;
+      await api('PUT', `/services/${id}/materials`, { materials: recipe });
       closeSheet(); toast('บันทึกบริการแล้ว'); S.services = null; route();
     });
   });
@@ -1116,8 +1150,41 @@ function mountLogoForm(box) {
 }
 
 // ------------------------------------------------------------------ inventory
+// Stock is kept in base units (ml, g, pieces); pack_size = base units per purchase unit.
 const KIND = { retail: 'สินค้าขาย', supply: 'ของใช้ในร้าน' };
-const MOVE = { open: 'ยอดตั้งต้น', receive: 'รับเข้า', use: 'เบิกใช้', adjust: 'ปรับยอด', sale: 'ขาย', sale_cancel: 'คืนจากยกเลิกบิล' };
+const MOVE = { open: 'ยอดตั้งต้น', receive: 'รับเข้า', use: 'เบิกใช้', adjust: 'ปรับยอด', sale: 'ขาย', sale_cancel: 'คืนสต็อก (ยกเลิกบิล)' };
+const moveLabel = (m) => (m.type === 'use' && m.source === 'service' ? 'ใช้กับบริการ' : m.source === 'count' ? 'นับสต็อก' : MOVE[m.type] || m.type);
+const baseUnit = (p) => (p.pack_size > 1 && p.base_unit ? p.base_unit : p.unit);
+const packsOf = (p) => Math.floor((p.stock || 0) / (p.pack_size || 1));
+const num = (n) => Number(n || 0).toLocaleString('th-TH', { maximumFractionDigits: 2 });
+function fmtQty(p, base) {
+  const ps = p.pack_size || 1;
+  if (ps <= 1) return `${num(base)} ${p.unit}`;
+  const neg = base < 0; const a = Math.abs(base);
+  const packs = Math.floor(a / ps), rem = a % ps;
+  const txt = packs && rem ? `${num(packs)} ${p.unit} ${num(rem)} ${p.base_unit}` : packs ? `${num(packs)} ${p.unit}` : `${num(rem)} ${p.base_unit}`;
+  return (neg ? '−' : '') + txt;
+}
+const fmtStock = (p) => fmtQty(p, p.stock || 0);
+const isLow = (p) => p.stock <= p.reorder_level * (p.pack_size || 1);
+const stockChip = (p) => `<span class="chip ${p.stock === 0 ? 'bad' : isLow(p) ? 'warn' : 'ok'}">${esc(fmtStock(p))}</span>`;
+// two boxes (packs + base units) for anything bought in packs but used in parts
+function qtyInputs(p, name, base = null, required = true) {
+  const ps = p.pack_size || 1;
+  if (ps <= 1) return `<input name="${name}" type="number" min="0" inputmode="numeric" ${required ? 'required' : ''} value="${base ?? ''}" placeholder="${esc(p.unit)}">`;
+  const packs = base === null ? '' : Math.floor(base / ps), rem = base === null ? '' : base % ps;
+  return `<div class="grid2" data-qty="${name}"><label style="display:flex;gap:6px;align-items:center"><input type="number" min="0" inputmode="numeric" data-packs value="${packs}" placeholder="0"><span class="hint">${esc(p.unit)}</span></label>
+    <label style="display:flex;gap:6px;align-items:center"><input type="number" min="0" max="${ps - 1}" inputmode="numeric" data-rem value="${rem}" placeholder="0"><span class="hint">${esc(p.base_unit)}</span></label></div>`;
+}
+function readQty(root, p, name) {
+  const ps = p.pack_size || 1;
+  if (ps <= 1) { const v = root.querySelector(`[name="${name}"]`).value; return v === '' ? null : Number(v); }
+  const box = root.querySelector(`[data-qty="${name}"]`);
+  const a = box.querySelector('[data-packs]').value, b = box.querySelector('[data-rem]').value;
+  if (a === '' && b === '') return null;
+  return (Number(a) || 0) * ps + (Number(b) || 0);
+}
+
 async function pageStock() {
   const q = qs();
   const f = q.f || 'all';
@@ -1133,28 +1200,33 @@ async function pageStock() {
     const i = document.getElementById('pq');
     i.addEventListener('keydown', (e) => { if (e.key === 'Enter') location.hash = `#stock?f=${f}&q=${encodeURIComponent(i.value.trim())}`; });
   });
-  const stockChip = (p) => `<span class="chip ${p.stock === 0 ? 'bad' : p.stock <= p.reorder_level ? 'warn' : 'ok'}">${p.stock} ${esc(p.unit)}</span>`;
   return `${head('สต็อกสินค้า', `${d.summary.items} รายการ · มูลค่าทุน ${money(d.summary.stock_value)} บาท`, '#more')}
+    ${d.open_count_id ? `<div class="card banner"><div style="flex:1"><b>กำลังนับสต็อก (รอบ #${d.open_count_id})</b><div class="hint">กรอกจำนวนที่นับได้ต่อ แล้วให้เจ้าของร้านกดปิดรอบ</div></div><a class="btn primary sm" href="#stock-count/${d.open_count_id}">ไปนับต่อ</a></div>` : ''}
+    <div class="actions" style="margin-bottom:12px">
+      <a class="btn" href="#stock-count">นับสต็อก</a>
+      ${isOwner() ? '<a class="btn" href="#stock-report">รายงานสต็อก</a>' : ''}
+      ${isOwner() ? '<button class="btn primary" onclick="productForm()">+ เพิ่มสินค้า</button>' : ''}
+    </div>
     <div class="stats">
       <div class="stat"><span>รายการทั้งหมด</span><b>${d.summary.items}</b></div>
       <div class="stat" style="cursor:pointer" onclick="location.hash='#stock?f=low'"><span>ใกล้หมด / หมด</span><b style="color:${d.summary.low ? 'var(--warn)' : 'inherit'}">${d.summary.low}</b></div>
     </div>
     <div class="seg">${[['all', 'ทั้งหมด'], ['retail', 'สินค้าขาย'], ['supply', 'ของใช้ในร้าน'], ['low', 'ใกล้หมด']].map(([k, v]) => `<button data-f="${k}" class="${k === f ? 'on' : ''}">${v}</button>`).join('')}</div>
-    <div class="actions search"><input id="pq" type="search" placeholder="ค้นหาชื่อ รหัส หรือแบรนด์ แล้วกด Enter" value="${esc(q.q || '')}" style="flex:3">
-      ${isOwner() ? '<button class="btn primary" onclick="productForm()">+ เพิ่ม</button>' : ''}</div>
+    <input id="pq" class="search" type="search" placeholder="ค้นหาชื่อ รหัส หรือแบรนด์ แล้วกด Enter" value="${esc(q.q || '')}">
     ${d.products.length ? `<div class="list">${d.products.map((p) => `<div class="row" onclick="productSheet(${p.id})">
       <div class="main"><div class="title">${esc(p.name)} ${p.active ? '' : '<span class="chip muted">ปิดใช้</span>'}</div>
-      <div class="meta">${KIND[p.kind]}${p.brand ? ' · ' + esc(p.brand) : ''}${p.sku ? ' · ' + esc(p.sku) : ''}${p.kind === 'retail' ? ` · ขาย ${money(p.price)} ฿` : ''}</div></div>
+      <div class="meta">${KIND[p.kind]}${p.brand ? ' · ' + esc(p.brand) : ''}${p.pack_size > 1 ? ` · 1 ${esc(p.unit)} = ${num(p.pack_size)} ${esc(p.base_unit)}` : ''}${p.kind === 'retail' ? ` · ขาย ${money(p.price)} ฿` : ''}</div></div>
       ${stockChip(p)}</div>`).join('')}</div>` : `<div class="empty">${f === 'low' ? 'ไม่มีสินค้าใกล้หมด 🎉' : 'ยังไม่มีสินค้า'}</div>`}`;
 }
 
 async function productSheet(id) {
-  const { product: p, movements } = await api('GET', `/products/${id}`);
+  const { product: p, movements, used_in } = await api('GET', `/products/${id}`);
   window._prod = p;
   openSheet(`<h3>${esc(p.name)}</h3>
     <div class="stats">
-      <div class="stat hero"><span>คงเหลือ</span><b>${p.stock}</b><span>${esc(p.unit)} · สั่งเมื่อเหลือ ${p.reorder_level}</span></div>
-      <div class="stat"><span>${p.kind === 'retail' ? 'ราคาขาย / ทุน' : 'ราคาทุน'}</span><b style="font-size:18px">${p.kind === 'retail' ? `${money(p.price)} / ` : ''}${money(p.cost)}</b><span>${KIND[p.kind]}</span></div>
+      <div class="stat hero"><span>คงเหลือ</span><b style="font-size:20px">${esc(fmtStock(p))}</b><span>สั่งเมื่อเหลือ ${p.reorder_level} ${esc(p.unit)}</span></div>
+      <div class="stat"><span>${p.kind === 'retail' ? 'ราคาขาย / ทุน' : 'ราคาทุน'} ต่อ${esc(p.unit)}</span><b style="font-size:18px">${p.kind === 'retail' ? `${money(p.price)} / ` : ''}${money(p.cost)}</b>
+        <span>${p.pack_size > 1 ? `1 ${esc(p.unit)} = ${num(p.pack_size)} ${esc(p.base_unit)} (${(p.cost / p.pack_size).toFixed(2)} ฿/${esc(p.base_unit)})` : KIND[p.kind]}</span></div>
     </div>
     <div class="actions">
       <button class="btn primary" data-mv="receive">+ รับเข้า</button>
@@ -1162,28 +1234,38 @@ async function productSheet(id) {
       ${isOwner() ? '<button class="btn" data-mv="adjust">ปรับยอดนับจริง</button>' : ''}
     </div>
     ${isOwner() ? '<button class="btn block" style="margin-top:8px" onclick="productForm(window._prod)">แก้ไขข้อมูลสินค้า</button>' : ''}
+    ${used_in.length ? `<p class="hint" style="margin-top:12px">ใช้ในบริการ: ${used_in.map((u) => `${esc(u.name)} (${num(u.qty)} ${esc(baseUnit(p))})`).join(', ')}</p>` : ''}
     <h3 style="margin-top:18px">ความเคลื่อนไหว</h3>
-    ${movements.length ? `<table class="t"><tbody>${movements.map((m) => `<tr><td>${MOVE[m.type]}${m.sale_number ? ` <span class="hint">${esc(m.sale_number)}</span>` : ''}
+    ${movements.length ? `<table class="t"><tbody>${movements.map((m) => `<tr><td>${moveLabel(m)}${m.sale_number ? ` <span class="hint">${esc(m.sale_number)}</span>` : ''}
       <div class="hint">${thDateTime(m.created_at)} · ${esc(m.by_name || '')}${m.note ? ' · ' + esc(m.note) : ''}</div></td>
-      <td class="n" style="color:${m.qty > 0 ? 'var(--ok)' : 'var(--bad)'}">${m.qty > 0 ? '+' : ''}${m.qty}</td><td class="n">${m.balance ?? ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">ยังไม่มีรายการ</div>'}`,
+      <td class="n" style="color:${m.qty > 0 ? 'var(--ok)' : m.qty < 0 ? 'var(--bad)' : 'var(--muted)'}">${m.qty > 0 ? '+' : ''}${esc(fmtQty(p, m.qty))}</td><td class="n">${m.balance === null ? '' : esc(fmtQty(p, m.balance))}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">ยังไม่มีรายการ</div>'}`,
   (panel) => panel.querySelectorAll('[data-mv]').forEach((b) => (b.onclick = () => stockMoveForm(p, b.dataset.mv))));
 }
 
 function stockMoveForm(p, type) {
   const title = { receive: 'รับสินค้าเข้า', use: 'เบิกใช้ในร้าน', adjust: 'ปรับยอดตามที่นับได้จริง' }[type];
-  openSheet(`<h3>${title}</h3><p class="hint">${esc(p.name)} · คงเหลือในระบบ ${p.stock} ${esc(p.unit)}</p><form>
-    ${type === 'adjust'
-      ? `<label class="field"><span>จำนวนที่นับได้จริง <b>*</b></span><input name="counted" type="number" min="0" required inputmode="numeric"></label>`
-      : `<label class="field"><span>จำนวน (${esc(p.unit)}) <b>*</b></span><input name="qty" type="number" min="1" ${type === 'use' ? `max="${p.stock}"` : ''} required inputmode="numeric"></label>`}
-    ${type === 'receive' ? `<label class="field"><span>ราคาทุนต่อหน่วย (ถ้าเปลี่ยน)</span><input name="unit_cost" type="number" min="0" inputmode="numeric" placeholder="${p.cost}"></label>` : ''}
+  const split = p.pack_size > 1;
+  openSheet(`<h3>${title}</h3><p class="hint">${esc(p.name)} · คงเหลือในระบบ ${esc(fmtStock(p))}</p><form>
+    ${type === 'adjust' ? `<div class="field"><span>จำนวนที่นับได้จริง <b>*</b></span>${qtyInputs(p, 'counted')}</div>`
+      : type === 'receive' ? `<label class="field"><span>จำนวน (${esc(p.unit)}) <b>*</b></span><input name="qty" type="number" min="1" required inputmode="numeric"></label>`
+      : `${split ? `<div class="seg" data-u><button type="button" data-unit="base" class="on">เป็น ${esc(p.base_unit)}</button><button type="button" data-unit="pack">เป็น ${esc(p.unit)}</button></div>` : ''}
+         <label class="field"><span>จำนวน <b>*</b></span><input name="qty" type="number" min="1" required inputmode="numeric"></label>`}
+    ${type === 'receive' ? `<label class="field"><span>ราคาทุนต่อ${esc(p.unit)} (ถ้าเปลี่ยน)</span><input name="unit_cost" type="number" min="0" inputmode="numeric" placeholder="${p.cost}"></label>` : ''}
     <label class="field"><span>${type === 'adjust' ? 'เหตุผล <b>*</b>' : 'หมายเหตุ'}</span><input name="note" maxlength="300" ${type === 'adjust' ? 'required' : ''}
-      placeholder="${type === 'receive' ? 'เลขที่ใบส่งของ / ผู้ขาย' : type === 'use' ? 'ใช้กับลูกค้า / งานอะไร' : 'เช่น นับสต็อกสิ้นเดือน, ของเสีย'}"></label>
+      placeholder="${type === 'receive' ? 'เลขที่ใบส่งของ / ผู้ขาย' : type === 'use' ? 'ใช้กับลูกค้า / งานอะไร' : 'เช่น ของเสีย, ทำหก'}"></label>
     <div class="actions"><button type="button" class="btn" onclick="productSheet(${p.id})">ย้อนกลับ</button><button class="btn primary" type="submit">บันทึก</button></div></form>`,
-  (panel) => bindSubmit(panel.querySelector('form'), async (d) => {
-    const r = await api('POST', `/products/${p.id}/stock`, { ...d, type });
-    toast(`บันทึกแล้ว คงเหลือ ${r.stock} ${p.unit}`);
-    if (location.hash.startsWith('#stock') || location.hash.startsWith('#home') || !location.hash) route(); else closeSheet();
-  }));
+  (panel) => {
+    const f = panel.querySelector('form');
+    let unit = split ? 'base' : 'pack';
+    f.querySelectorAll('[data-unit]').forEach((b) => (b.onclick = () => { unit = b.dataset.unit; f.querySelectorAll('[data-unit]').forEach((x) => x.classList.toggle('on', x === b)); }));
+    bindSubmit(f, async (d) => {
+      const body = { ...d, type, unit };
+      if (type === 'adjust') { body.counted = readQty(f, p, 'counted'); if (body.counted === null) throw new Error('กรุณากรอกจำนวนที่นับได้'); }
+      const r = await api('POST', `/products/${p.id}/stock`, body);
+      toast(`บันทึกแล้ว คงเหลือ ${fmtQty(p, r.stock)}`);
+      if (location.hash.startsWith('#stock') || location.hash.startsWith('#home') || !location.hash) route(); else closeSheet();
+    });
+  });
 }
 
 function productForm(p = null) {
@@ -1194,24 +1276,186 @@ function productForm(p = null) {
     <div class="grid2"><label class="field"><span>แบรนด์</span><input name="brand" maxlength="60" value="${esc(p?.brand || '')}"></label>
       <label class="field"><span>รหัสสินค้า / บาร์โค้ด</span><input name="sku" maxlength="40" value="${esc(p?.sku || '')}"></label></div>
     <div class="grid2"><label class="field"><span>หมวดหมู่</span><input name="category" maxlength="60" value="${esc(p?.category || '')}" placeholder="เช่น แชมพู, สีย้อม"></label>
-      <label class="field"><span>หน่วย</span><input name="unit" maxlength="20" value="${esc(p?.unit || 'ชิ้น')}"></label></div>
-    <div class="grid2"><label class="field"><span>ราคาทุน (บาท)</span><input name="cost" type="number" min="0" inputmode="numeric" value="${p?.cost ?? 0}"></label>
+      <label class="field"><span>หน่วยที่ซื้อ/ขาย</span><input name="unit" maxlength="20" value="${esc(p?.unit || 'ชิ้น')}" placeholder="ขวด, หลอด, กล่อง"></label></div>
+    <div class="checks"><label><input type="checkbox" data-split ${p?.pack_size > 1 ? 'checked' : ''}> แบ่งใช้เป็นหน่วยย่อย (เช่น 1 ขวด = 1000 ml)</label></div>
+    <div class="grid2" data-splitbox style="margin-top:8px">
+      <label class="field"><span>1 หน่วย มีกี่หน่วยย่อย</span><input name="pack_size" type="number" min="2" inputmode="numeric" value="${p?.pack_size > 1 ? p.pack_size : ''}" placeholder="1000"></label>
+      <label class="field"><span>หน่วยย่อย</span><input name="base_unit" maxlength="20" value="${esc(p?.base_unit || '')}" placeholder="ml, g, แผ่น"></label></div>
+    <div class="grid2"><label class="field"><span>ราคาทุนต่อหน่วย (บาท)</span><input name="cost" type="number" min="0" inputmode="numeric" value="${p?.cost ?? 0}"></label>
       <label class="field" data-price><span>ราคาขาย (บาท) <b>*</b></span><input name="price" type="number" min="0" inputmode="numeric" value="${p?.price ?? ''}"></label></div>
-    <div class="grid2"><label class="field"><span>แจ้งเตือนเมื่อเหลือ ≤</span><input name="reorder_level" type="number" min="0" inputmode="numeric" value="${p?.reorder_level ?? 0}"></label>
-      ${p ? '' : '<label class="field"><span>จำนวนตั้งต้น</span><input name="opening_stock" type="number" min="0" inputmode="numeric" value="0"></label>'}</div>
-    ${p ? `<div class="checks"><label><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> ใช้งานอยู่</label></div><p class="hint">แก้จำนวนคงเหลือได้ที่ปุ่ม "ปรับยอดนับจริง" เพื่อให้มีประวัติ</p>` : ''}
+    <div class="grid2"><label class="field"><span>แจ้งเตือนเมื่อเหลือ ≤ (หน่วย)</span><input name="reorder_level" type="number" min="0" inputmode="numeric" value="${p?.reorder_level ?? 0}"></label>
+      ${p ? '' : '<label class="field"><span>จำนวนตั้งต้น (หน่วย)</span><input name="opening_stock" type="number" min="0" inputmode="numeric" value="0"></label>'}</div>
+    ${p ? `<div class="checks"><label><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> ใช้งานอยู่</label></div><p class="hint">แก้จำนวนคงเหลือได้ที่ "ปรับยอดนับจริง" หรือ "นับสต็อก" เพื่อให้มีประวัติ${p.pack_size > 1 ? ' · ถ้าเปลี่ยนขนาดบรรจุ ระบบจะคงจำนวนหน่วยเดิม และปรับสูตรบริการให้' : ''}</p>` : ''}
     <div class="actions" style="margin-top:12px"><button type="button" class="btn" onclick="closeSheet()">ยกเลิก</button><button class="btn primary" type="submit">บันทึก</button></div></form>`,
   (panel) => {
     const f = panel.querySelector('form');
     const setKind = (k) => { f.kind.value = k; f.querySelectorAll('[data-v]').forEach((b) => b.classList.toggle('on', b.dataset.v === k)); f.querySelector('[data-price]').hidden = k !== 'retail'; f.price.required = k === 'retail'; };
     f.querySelectorAll('[data-v]').forEach((b) => (b.onclick = () => setKind(b.dataset.v)));
     setKind(f.kind.value);
+    const sp = f.querySelector('[data-split]');
+    const setSplit = () => { f.querySelector('[data-splitbox]').hidden = !sp.checked; f.pack_size.required = sp.checked; f.base_unit.required = sp.checked; };
+    sp.onchange = setSplit; setSplit();
     bindSubmit(f, async (d) => {
       const body = { ...d, active: p ? !!f.active.checked : true };
+      if (!sp.checked) { body.pack_size = 1; body.base_unit = ''; }
+      if (p && p.pack_size !== Number(body.pack_size) && p.stock && !confirm(`เปลี่ยนขนาดบรรจุจาก ${p.pack_size} เป็น ${body.pack_size}? ระบบจะคงจำนวน ${p.unit} เดิมไว้`)) return;
       if (p) await api('PUT', `/products/${p.id}`, body); else await api('POST', '/products', body);
       closeSheet(); toast('บันทึกสินค้าแล้ว'); if (location.hash.startsWith('#stock')) route(); else location.hash = '#stock';
     });
   });
+}
+
+// ---------- stock counts
+const SCOPE = { all: 'ทุกรายการ', retail: 'สินค้าขาย', supply: 'ของใช้ในร้าน' };
+async function pageCounts() {
+  const { counts } = await api('GET', '/stock-counts');
+  const open = counts.find((k) => k.status === 'open');
+  after(() => document.querySelectorAll('[data-start]').forEach((b) => (b.onclick = async () => {
+    try { const r = await api('POST', '/stock-counts', { scope: b.dataset.start }); location.hash = `#stock-count/${r.id}`; } catch (e) { toast(e.message, true); }
+  })));
+  return `${head('นับสต็อก', 'นับของจริงแล้วให้ระบบปรับยอดและสรุปของขาด/เกิน', '#stock')}
+    ${open ? `<div class="card banner"><div style="flex:1"><b>รอบ #${open.id} กำลังนับ</b><div class="hint">${SCOPE[open.scope]} · ${open.items} รายการ · เริ่ม ${thDateTime(open.created_at)}</div></div><a class="btn primary sm" href="#stock-count/${open.id}">นับต่อ</a></div>`
+      : isOwner() ? `<div class="card"><h2>เริ่มนับรอบใหม่</h2><p class="hint" style="margin-top:-4px">ควรนับตอนร้านปิดหรือไม่มีการขาย ระบบจะเทียบกับยอดในระบบตอนกดปิดรอบ</p>
+        <div class="actions">${Object.entries(SCOPE).map(([k, v]) => `<button class="btn ${k === 'all' ? 'primary' : ''}" data-start="${k}">${v}</button>`).join('')}</div></div>`
+      : '<div class="empty">ยังไม่มีรอบนับที่เปิดอยู่ ให้เจ้าของร้านเริ่มรอบนับ</div>'}
+    <div class="card"><h2>ประวัติการนับ</h2>${counts.filter((k) => k.status !== 'open').length ? `<table class="t"><tbody>${counts.filter((k) => k.status !== 'open').map((k) => `<tr style="cursor:pointer" onclick="location.hash='#stock-count/${k.id}'">
+      <td>#${k.id} ${SCOPE[k.scope]}<div class="hint">${thDateTime(k.finished_at)} · ${esc(k.by_name || '')}</div></td>
+      <td class="n">${k.status === 'done' ? `${k.items_counted} รายการ` : '<span class="chip muted">ยกเลิก</span>'}</td>
+      <td class="n" style="color:${k.variance_value < 0 ? 'var(--bad)' : k.variance_value > 0 ? 'var(--ok)' : 'inherit'}">${k.status === 'done' ? (k.variance_value > 0 ? '+' : '') + money(Math.round(k.variance_value)) + ' ฿' : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">ยังไม่เคยนับ</div>'}</div>`;
+}
+
+async function pageCount(id) {
+  const { count: k, items } = await api('GET', `/stock-counts/${id}`);
+  const open = k.status === 'open';
+  window._countItems = items;
+  if (open) after(() => mountCount(k, items));
+  const done = items.filter((i) => i.counted !== null).length;
+  const group = (kind) => items.filter((i) => i.kind === kind);
+  const row = (i) => {
+    const p = { ...i, stock: i.current_stock };
+    if (!open) {
+      if (i.counted === null) return '';
+      return `<tr><td>${esc(i.name)}<div class="hint">ในระบบ ${esc(fmtQty(p, i.counted - (i.variance ?? 0)))} · นับได้ ${esc(fmtQty(p, i.counted))}</div></td>
+        <td class="n" style="color:${i.variance < 0 ? 'var(--bad)' : i.variance > 0 ? 'var(--ok)' : 'inherit'}">${i.variance ? (i.variance > 0 ? '+' : '') + esc(fmtQty(p, i.variance)) : 'ตรง'}</td>
+        <td class="n">${i.cost_value ? money(Math.round(i.cost_value)) : ''}</td></tr>`;
+    }
+    return `<div class="line" data-pid="${i.product_id}"><div class="line-top"><b>${esc(i.name)}</b><span class="hint">ในระบบ ${esc(fmtStock(p))}</span></div>${qtyInputs(i, `c${i.product_id}`, i.counted, false)}</div>`;
+  };
+  if (!open) {
+    return `${head(`นับสต็อก #${k.id}`, `${SCOPE[k.scope]} · ${k.status === 'done' ? 'ปิดรอบ ' + thDateTime(k.finished_at) : 'ยกเลิกแล้ว'}`, '#stock-count')}
+      ${k.status === 'done' ? `<div class="stats"><div class="stat"><span>นับแล้ว</span><b>${k.items_counted}</b><span>รายการ</span></div>
+        <div class="stat"><span>มูลค่าส่วนต่าง (ทุน)</span><b style="color:${k.variance_value < 0 ? 'var(--bad)' : 'inherit'}">${money(Math.round(k.variance_value))}</b><span>บาท (ติดลบ = ของขาด)</span></div></div>
+        <div class="card"><table class="t"><thead><tr><th>สินค้า</th><th class="n">ส่วนต่าง</th><th class="n">มูลค่า</th></tr></thead><tbody>${items.map(row).join('')}</tbody></table></div>` : ''}`;
+  }
+  return `${head(`นับสต็อก #${k.id}`, `${SCOPE[k.scope]} · นับแล้ว ${done}/${items.length}`, '#stock-count')}
+    <div class="card banner"><div style="flex:1"><b>กรอกจำนวนที่นับได้จริง</b><div class="hint">ระบบบันทึกให้อัตโนมัติ ช่องที่เว้นว่างจะไม่ถูกปรับยอด</div></div><span class="chip" data-progress>${done}/${items.length}</span></div>
+    <input class="search" type="search" placeholder="ค้นหาสินค้า" data-filter>
+    ${['retail', 'supply'].map((kind) => group(kind).length ? `<h2 style="font-size:15px">${KIND[kind]}</h2>${group(kind).map(row).join('')}` : '').join('')}
+    <div class="actions" style="margin-top:12px">
+      ${isOwner() ? `<button class="btn danger" data-cancel>ยกเลิกรอบนี้</button><button class="btn primary" data-finish>ปิดรอบและปรับยอด</button>` : '<p class="hint">นับเสร็จแล้วแจ้งเจ้าของร้านให้กดปิดรอบ</p>'}
+    </div>`;
+}
+
+function mountCount(k, items) {
+  const dirty = new Map();
+  let timer;
+  const progress = () => { const n = items.filter((i) => i.counted !== null).length; const el = document.querySelector('[data-progress]'); if (el) el.textContent = `${n}/${items.length}`; };
+  const flush = async () => {
+    if (!dirty.size) return;
+    const batch = [...dirty].map(([product_id, counted]) => ({ product_id, counted })); dirty.clear();
+    try { await api('PUT', `/stock-counts/${k.id}/items`, { items: batch }); } catch (e) { toast(e.message, true); batch.forEach((b) => dirty.set(b.product_id, b.counted)); }
+  };
+  document.querySelectorAll('.line[data-pid]').forEach((line) => {
+    const it = items.find((i) => i.product_id === Number(line.dataset.pid));
+    line.querySelectorAll('input').forEach((inp) => (inp.oninput = () => {
+      it.counted = readQty(line, it, `c${it.product_id}`);
+      dirty.set(it.product_id, it.counted); progress();
+      clearTimeout(timer); timer = setTimeout(flush, 700);
+    }));
+  });
+  const filter = document.querySelector('[data-filter]');
+  filter.oninput = () => { const v = filter.value.trim().toLowerCase(); document.querySelectorAll('.line[data-pid]').forEach((l) => (l.hidden = v && !l.textContent.toLowerCase().includes(v))); };
+  window.addEventListener('hashchange', flush, { once: true });
+  const fin = document.querySelector('[data-finish]');
+  if (fin) fin.onclick = async () => {
+    await flush();
+    const counted = items.filter((i) => i.counted !== null);
+    if (!counted.length) return toast('ยังไม่ได้กรอกจำนวนที่นับ', true);
+    const diff = counted.filter((i) => i.counted !== i.current_stock);
+    const value = diff.reduce((a, i) => a + (i.counted - i.current_stock) * i.cost / i.pack_size, 0);
+    if (!confirm(`ปิดรอบนับ?\n\nนับแล้ว ${counted.length} รายการ · ยอดไม่ตรง ${diff.length} รายการ\nมูลค่าส่วนต่างประมาณ ${money(Math.round(value))} บาท\n\nระบบจะปรับยอดคงเหลือตามที่นับได้`)) return;
+    try { const r = await api('POST', `/stock-counts/${k.id}/finish`); toast(`ปิดรอบแล้ว ส่วนต่าง ${money(r.variance_value)} บาท`); route(); } catch (e) { toast(e.message, true); }
+  };
+  const cancel = document.querySelector('[data-cancel]');
+  if (cancel) cancel.onclick = async () => {
+    if (!confirm('ยกเลิกรอบนับนี้? ตัวเลขที่กรอกไว้จะไม่ถูกใช้')) return;
+    try { await api('POST', `/stock-counts/${k.id}/cancel`); location.hash = '#stock-count'; } catch (e) { toast(e.message, true); }
+  };
+}
+
+// ---------- inventory report
+async function pageStockReport() {
+  if (!isOwner()) throw new Error('เฉพาะเจ้าของร้าน');
+  const q = qs();
+  const today = todayISO();
+  const preset = q.p || 'month';
+  let from = q.from, to = q.to;
+  if (preset === 'month') { from = today.slice(0, 8) + '01'; to = today; }
+  if (preset === 'last') { const f = addDays(today.slice(0, 8) + '01', -1); from = f.slice(0, 8) + '01'; to = f; }
+  if (preset === '90') { from = addDays(today, -89); to = today; }
+  from ||= today; to ||= today;
+  const r = await api('GET', `/stock-report?from=${from}&to=${to}`);
+  window._stockReport = r;
+  after(() => {
+    document.querySelectorAll('[data-pr]').forEach((b) => (b.onclick = () => (location.hash = `#stock-report?p=${b.dataset.pr}`)));
+    const f = document.getElementById('srf');
+    f.onsubmit = (e) => { e.preventDefault(); location.hash = `#stock-report?p=custom&from=${f.from.value}&to=${f.to.value}`; };
+  });
+  const val = Object.fromEntries(r.stock_value.map((v) => [v.kind, v]));
+  const totalValue = r.stock_value.reduce((a, v) => a + v.value, 0);
+  const retailRev = r.retail.reduce((a, x) => a + x.revenue, 0), retailCogs = r.retail.reduce((a, x) => a + x.cogs, 0);
+  const matUsed = r.movements.reduce((a, m) => a + m.used_value, 0);
+  const loss = r.movements.reduce((a, m) => a + m.adjusted_value, 0);
+  const pct = (a, b) => (b ? Math.round((a / b) * 100) + '%' : '-');
+  const P = (m) => ({ unit: m.unit, base_unit: m.base_unit, pack_size: m.pack_size });
+  return `${head('รายงานสต็อก', `${thDate(r.from)} – ${thDate(r.to)}`, '#stock')}
+    <div class="seg">${[['month', 'เดือนนี้'], ['last', 'เดือนก่อน'], ['90', '90 วัน'], ['custom', 'กำหนดเอง']].map(([k, v]) => `<button data-pr="${k}" class="${k === preset ? 'on' : ''}">${v}</button>`).join('')}</div>
+    <form id="srf" class="card" ${preset === 'custom' ? '' : 'hidden'}><div class="grid2"><label class="field"><span>จาก</span><input type="date" name="from" value="${from}"></label><label class="field"><span>ถึง</span><input type="date" name="to" value="${to}"></label></div><button class="btn primary block">ดูรายงาน</button></form>
+    <div class="stats">
+      <div class="stat hero"><span>มูลค่าสต็อกตอนนี้ (ทุน)</span><b>${money(totalValue)}</b><span>ขาย ${money(val.retail?.value || 0)} · ของใช้ ${money(val.supply?.value || 0)}</span></div>
+      <div class="stat"><span>กำไรขายสินค้า</span><b>${money(retailRev - retailCogs)}</b><span>ขาย ${money(retailRev)} · ทุน ${money(retailCogs)} (${pct(retailRev - retailCogs, retailRev)})</span></div>
+      <div class="stat"><span>ของใช้ที่ใช้ไป (ทุน)</span><b>${money(matUsed)}</b><span>รวมเบิกเองและตามสูตรบริการ</span></div>
+      <div class="stat"><span>ปรับยอด/ของขาด</span><b style="color:${loss < 0 ? 'var(--bad)' : 'inherit'}">${money(loss)}</b><span>${r.shortfalls ? `สต็อกในระบบไม่พอ ${r.shortfalls} ครั้ง` : 'บาท (ติดลบ = ขาด)'}</span></div>
+    </div>
+    ${r.shortfalls ? `<div class="card banner"><div><b>มี ${r.shortfalls} ครั้งที่บริการใช้ของมากกว่าที่มีในระบบ</b><div class="hint">อาจรับของเข้าไม่ครบ หรือสูตรบริการตั้งไว้มากเกินไป ลองนับสต็อกเพื่อให้ยอดตรง</div></div></div>` : ''}
+    <div class="card"><h2>ต้นทุนวัสดุต่อบริการ</h2><p class="hint" style="margin-top:-6px">คิดจากสูตรวัสดุและราคาทุนล่าสุด บริการที่ยังไม่ตั้งสูตรจะเป็น 0</p>
+      ${r.services.length ? `<table class="t"><thead><tr><th>บริการ</th><th class="n">ครั้ง</th><th class="n">ยอดขาย</th><th class="n">วัสดุ</th><th class="n">%</th></tr></thead><tbody>${r.services.map((x) => `<tr><td>${esc(x.name)}<div class="hint">${x.unit_material_cost ? `≈ ${num(x.unit_material_cost)} ฿/ครั้ง` : 'ยังไม่ตั้งสูตร'}</div></td>
+        <td class="n">${x.qty}</td><td class="n">${money(x.revenue)}</td><td class="n">${money(x.material_cost)}</td><td class="n">${pct(x.material_cost, x.revenue)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">ไม่มีการขายบริการในช่วงนี้</div>'}</div>
+    <div class="card"><h2>กำไรสินค้าขาย</h2>
+      ${r.retail.length ? `<table class="t"><thead><tr><th>สินค้า</th><th class="n">ขาย</th><th class="n">ยอดขาย</th><th class="n">กำไร</th></tr></thead><tbody>${r.retail.map((x) => `<tr><td>${esc(x.name)}</td><td class="n">${x.qty}</td><td class="n">${money(x.revenue)}</td><td class="n">${money(x.profit)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">ไม่มีการขายสินค้าในช่วงนี้</div>'}</div>
+    <div class="card"><h2>ความเคลื่อนไหวตามสินค้า</h2>
+      ${r.movements.length ? `<div style="overflow:auto"><table class="t" style="min-width:560px"><thead><tr><th>สินค้า</th><th class="n">รับเข้า</th><th class="n">ใช้ตามบริการ</th><th class="n">เบิกเอง</th><th class="n">ขาย</th><th class="n">ปรับยอด</th><th class="n">คงเหลือ</th></tr></thead><tbody>${r.movements.map((m) => `<tr>
+        <td>${esc(m.name)}</td><td class="n">${m.received ? esc(fmtQty(P(m), m.received)) : '-'}</td><td class="n">${m.used_service - m.service_returned ? esc(fmtQty(P(m), m.used_service - m.service_returned)) : '-'}</td>
+        <td class="n">${m.used_manual ? esc(fmtQty(P(m), m.used_manual)) : '-'}</td><td class="n">${m.sold ? esc(fmtQty(P(m), m.sold)) : '-'}</td>
+        <td class="n" style="color:${m.adjusted < 0 ? 'var(--bad)' : 'inherit'}">${m.adjusted ? esc(fmtQty(P(m), m.adjusted)) : '-'}</td><td class="n">${esc(fmtQty(P(m), m.stock))}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">ไม่มีความเคลื่อนไหว</div>'}</div>
+    ${r.counts.length ? `<div class="card"><h2>รอบนับสต็อก</h2><table class="t"><tbody>${r.counts.map((k) => `<tr style="cursor:pointer" onclick="location.hash='#stock-count/${k.id}'"><td>#${k.id} ${SCOPE[k.scope]}<div class="hint">${thDateTime(k.finished_at)}</div></td><td class="n">${k.items_counted} รายการ</td><td class="n">${money(k.variance_value)} ฿</td></tr>`).join('')}</tbody></table></div>` : ''}
+    <button class="btn block" onclick="exportStockCsv()">ดาวน์โหลด Excel (CSV)</button>`;
+}
+
+function exportStockCsv() {
+  const r = window._stockReport; if (!r) return;
+  const rows = [['รายงานสต็อก', `${r.from} ถึง ${r.to}`], [],
+    ['ความเคลื่อนไหวตามสินค้า (หน่วยย่อย)'], ['สินค้า', 'ประเภท', 'หน่วย', 'รับเข้า', 'ใช้ตามบริการ', 'เบิกเอง', 'ขาย', 'ปรับยอด', 'คงเหลือ', 'มูลค่าที่ใช้ (บาท)', 'มูลค่าปรับยอด (บาท)'],
+    ...r.movements.map((m) => [m.name, KIND[m.kind], baseUnit(m), m.received, m.used_service - m.service_returned, m.used_manual, m.sold, m.adjusted, m.stock, m.used_value, m.adjusted_value]), [],
+    ['ต้นทุนวัสดุต่อบริการ'], ['บริการ', 'ครั้ง', 'ยอดขาย', 'ต้นทุนวัสดุ/ครั้ง', 'ต้นทุนวัสดุรวม'],
+    ...r.services.map((x) => [x.name, x.qty, x.revenue, x.unit_material_cost, x.material_cost]), [],
+    ['กำไรสินค้าขาย'], ['สินค้า', 'จำนวน', 'ยอดขาย', 'ต้นทุน', 'กำไร'], ...r.retail.map((x) => [x.name, x.qty, x.revenue, x.cogs, x.profit])];
+  const csv = '﻿' + rows.map((row) => row.map((v) => { let t = String(v ?? ''); if (typeof v === 'string' && /^[=+\-@]/.test(t)) t = "'" + t; return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; }).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `stock-report-${r.from}-${r.to}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 // ------------------------------------------------------------------ platform admin

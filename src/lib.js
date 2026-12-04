@@ -26,7 +26,9 @@ export function json(data, status = 200, headers = {}) {
 export async function readJson(request) {
   if (!request.headers.get('content-type')?.includes('application/json')) return {};
   try {
-    const body = await request.json();
+    const text = await request.text();
+    if (!text.trim()) return {}; // e.g. POST /finish with no body
+    const body = JSON.parse(text);
     return body && typeof body === 'object' ? body : {};
   } catch {
     fail(400, 'รูปแบบข้อมูลไม่ถูกต้อง');

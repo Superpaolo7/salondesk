@@ -901,20 +901,28 @@ on('GET', '/api/t/:slug/logo', async (c) => {
 }, T);
 
 // ------------------------------------------------------------------ inventory
+// Stock is stored in base units (ml, g, pieces). pack_size = base units per purchase unit (e.g. 1000 ml per bottle).
 const PRODUCT_KINDS = ['retail', 'supply'];
-function productFields(b) {
-  return [
-    PRODUCT_KINDS.includes(b.kind) ? b.kind : fail(400, 'กรุณาเลือกประเภทสินค้า'),
-    str(b.sku, { field: 'รหัสสินค้า', max: 40 }),
-    str(b.name, { field: 'ชื่อสินค้า', required: true, max: 120 }),
-    str(b.brand, { field: 'แบรนด์', max: 60 }),
-    str(b.category, { field: 'หมวดหมู่', max: 60 }),
-    str(b.unit, { field: 'หน่วย', max: 20 }) || 'ชิ้น',
-    int(b.cost ?? 0, { field: 'ราคาทุน', min: 0, max: 1_000_000 }),
-    b.kind === 'retail' ? int(b.price, { field: 'ราคาขาย', min: 0, max: 1_000_000 }) : int(b.price ?? 0, { field: 'ราคาขาย', min: 0, max: 1_000_000 }),
-    int(b.reorder_level ?? 0, { field: 'จุดสั่งซื้อ', min: 0, max: 100_000 }),
-    b.active === false ? 0 : 1,
-  ];
+const LOW_SQL = 'stock <= reorder_level * pack_size';
+const costPerBase = (p) => (p.cost || 0) / (p.pack_size || 1);
+
+function productFields(b, current = null) {
+  const pack = int(b.pack_size ?? current?.pack_size ?? 1, { field: 'ขนาดบรรจุ', min: 1, max: 1_000_000 });
+  const unit = str(b.unit, { field: 'หน่วย', max: 20 }) || 'ชิ้น';
+  return {
+    kind: PRODUCT_KINDS.includes(b.kind) ? b.kind : fail(400, 'กรุณาเลือกประเภทสินค้า'),
+    sku: str(b.sku, { field: 'รหัสสินค้า', max: 40 }),
+    name: str(b.name, { field: 'ชื่อสินค้า', required: true, max: 120 }),
+    brand: str(b.brand, { field: 'แบรนด์', max: 60 }),
+    category: str(b.category, { field: 'หมวดหมู่', max: 60 }),
+    unit,
+    cost: int(b.cost ?? 0, { field: 'ราคาทุน', min: 0, max: 1_000_000 }),
+    price: b.kind === 'retail' ? int(b.price, { field: 'ราคาขาย', min: 0, max: 1_000_000 }) : int(b.price ?? 0, { field: 'ราคาขาย', min: 0, max: 1_000_000 }),
+    reorder_level: int(b.reorder_level ?? 0, { field: 'จุดสั่งซื้อ', min: 0, max: 100_000 }),
+    active: b.active === false ? 0 : 1,
+    pack_size: pack,
+    base_unit: pack > 1 ? str(b.base_unit, { field: 'หน่วยย่อย', required: true, max: 20 }) : '',
+  };
 }
 
 on('GET', '/api/t/:slug/products', async (c) => {
@@ -925,7 +933,7 @@ on('GET', '/api/t/:slug/products', async (c) => {
   const args = [c.tenant.id];
   if (sp.get('all') !== '1') where.push('active=1');
   if (kind) { where.push('kind=?'); args.push(kind); }
-  if (sp.get('low') === '1') where.push('stock <= reorder_level');
+  if (sp.get('low') === '1') where.push(LOW_SQL);
   if (q) { where.push('(name LIKE ? OR sku LIKE ? OR brand LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
   const { results } = await c.db
     .prepare(`SELECT * FROM products WHERE ${where.join(' AND ')} ORDER BY kind, category, name LIMIT 500`)
@@ -933,42 +941,66 @@ on('GET', '/api/t/:slug/products', async (c) => {
     .all();
   const summary = await c.db
     .prepare(
-      `SELECT COUNT(*) items, COALESCE(SUM(stock <= reorder_level),0) low, COALESCE(SUM(stock*cost),0) stock_value
+      `SELECT COUNT(*) items, COALESCE(SUM(${LOW_SQL}),0) low, COALESCE(SUM(stock*cost*1.0/pack_size),0) stock_value
        FROM products WHERE tenant_id=? AND active=1`
     )
     .bind(c.tenant.id)
     .first();
-  return { products: results, summary };
+  const open = await c.db.prepare("SELECT id FROM stock_counts WHERE tenant_id=? AND status='open'").bind(c.tenant.id).first('id');
+  return { products: results, summary: { ...summary, stock_value: Math.round(summary.stock_value) }, open_count_id: open || null };
 }, A);
 
 on('POST', '/api/t/:slug/products', async (c, b) => {
   const f = productFields(b);
-  const opening = int(b.opening_stock ?? 0, { field: 'จำนวนตั้งต้น', min: 0, max: 1_000_000 });
+  const openingPacks = int(b.opening_stock ?? 0, { field: 'จำนวนตั้งต้น', min: 0, max: 1_000_000 });
+  const opening = openingPacks * f.pack_size;
   const row = await c.db
     .prepare(
-      `INSERT INTO products(tenant_id,kind,sku,name,brand,category,unit,cost,price,reorder_level,active,stock)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`
+      `INSERT INTO products(tenant_id,kind,sku,name,brand,category,unit,cost,price,reorder_level,active,pack_size,base_unit,stock)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`
     )
-    .bind(c.tenant.id, ...f, opening)
+    .bind(c.tenant.id, f.kind, f.sku, f.name, f.brand, f.category, f.unit, f.cost, f.price, f.reorder_level, f.active, f.pack_size, f.base_unit, opening)
     .first();
   if (opening) {
     await c.db
-      .prepare('INSERT INTO stock_movements(tenant_id,product_id,type,qty,balance,unit_cost,note,created_by) VALUES(?,?,?,?,?,?,?,?)')
-      .bind(c.tenant.id, row.id, 'open', opening, opening, f[6], 'ยอดตั้งต้น', c.user.id)
+      .prepare('INSERT INTO stock_movements(tenant_id,product_id,type,qty,balance,unit_cost,cost_value,note,created_by) VALUES(?,?,?,?,?,?,?,?,?)')
+      .bind(c.tenant.id, row.id, 'open', opening, opening, f.cost, openingPacks * f.cost, 'ยอดตั้งต้น', c.user.id)
       .run();
   }
   return { id: row.id };
 }, O);
 
 on('PUT', '/api/t/:slug/products/:id', async (c, b) => {
-  const r = await c.db
-    .prepare(
-      `UPDATE products SET kind=?,sku=?,name=?,brand=?,category=?,unit=?,cost=?,price=?,reorder_level=?,active=?,updated_at=datetime('now')
-       WHERE id=? AND tenant_id=?`
-    )
-    .bind(...productFields(b), int(c.params.id, { field: 'id', min: 1 }), c.tenant.id)
-    .run();
-  if (!r.meta.changes) fail(404, 'ไม่พบสินค้า');
+  const id = int(c.params.id, { field: 'id', min: 1 });
+  const cur = await c.db.prepare('SELECT * FROM products WHERE id=? AND tenant_id=?').bind(id, c.tenant.id).first();
+  if (!cur) fail(404, 'ไม่พบสินค้า');
+  const f = productFields(b, cur);
+  if (f.pack_size !== cur.pack_size) {
+    const counting = await c.db
+      .prepare("SELECT 1 FROM stock_count_items i JOIN stock_counts k ON k.id=i.count_id WHERE k.status='open' AND i.product_id=?")
+      .bind(id)
+      .first();
+    if (counting) fail(409, 'สินค้านี้อยู่ในรอบนับสต็อกที่ยังไม่ปิด กรุณาปิดรอบนับก่อนเปลี่ยนขนาดบรรจุ');
+  }
+  // changing pack size keeps the same number of packs on hand (stock is rescaled to the new base unit)
+  const stmts = [
+    c.db
+      .prepare(
+        `UPDATE products SET kind=?,sku=?,name=?,brand=?,category=?,unit=?,cost=?,price=?,reorder_level=?,active=?,pack_size=?,base_unit=?,
+           stock=CAST(stock * ? / pack_size AS INTEGER), updated_at=datetime('now') WHERE id=? AND tenant_id=?`
+      )
+      .bind(f.kind, f.sku, f.name, f.brand, f.category, f.unit, f.cost, f.price, f.reorder_level, f.active, f.pack_size, f.base_unit, f.pack_size, id, c.tenant.id),
+  ];
+  if (f.pack_size !== cur.pack_size) {
+    stmts.push(audit(c, 'product.pack_size', `${cur.name}: ${cur.pack_size} → ${f.pack_size}`));
+    // recipes were written in the old base unit; scale them too
+    stmts.push(
+      c.db
+        .prepare('UPDATE service_materials SET qty=MAX(1, CAST(qty * ? / ? AS INTEGER)) WHERE product_id=? AND tenant_id=?')
+        .bind(f.pack_size, cur.pack_size, id, c.tenant.id)
+    );
+  }
+  await c.db.batch(stmts);
   return {};
 }, O);
 
@@ -976,18 +1008,24 @@ on('GET', '/api/t/:slug/products/:id', async (c) => {
   const id = int(c.params.id, { field: 'id', min: 1 });
   const p = await c.db.prepare('SELECT * FROM products WHERE id=? AND tenant_id=?').bind(id, c.tenant.id).first();
   if (!p) fail(404, 'ไม่พบสินค้า');
-  const { results } = await c.db
-    .prepare(
-      `SELECT m.*, u.display_name AS by_name, s.sale_number FROM stock_movements m
-       LEFT JOIN users u ON u.id=m.created_by LEFT JOIN sales s ON s.id=m.sale_id
-       WHERE m.product_id=? AND m.tenant_id=? ORDER BY m.id DESC LIMIT 100`
-    )
-    .bind(id, c.tenant.id)
-    .all();
-  return { product: p, movements: results };
+  const [moves, used] = await Promise.all([
+    c.db
+      .prepare(
+        `SELECT m.*, u.display_name AS by_name, s.sale_number FROM stock_movements m
+         LEFT JOIN users u ON u.id=m.created_by LEFT JOIN sales s ON s.id=m.sale_id
+         WHERE m.product_id=? AND m.tenant_id=? ORDER BY m.id DESC LIMIT 100`
+      )
+      .bind(id, c.tenant.id)
+      .all(),
+    c.db
+      .prepare('SELECT sv.id, sv.name, m.qty FROM service_materials m JOIN services sv ON sv.id=m.service_id WHERE m.product_id=? AND m.tenant_id=? ORDER BY sv.name')
+      .bind(id, c.tenant.id)
+      .all(),
+  ]);
+  return { product: p, movements: moves.results, used_in: used.results };
 }, A);
 
-// receive (รับเข้า), use (เบิกใช้), adjust (ปรับยอดตามที่นับได้จริง)
+// receive (รับเข้า, in packs), use (เบิกใช้, packs or base units), adjust (ปรับยอดนับจริง, base units)
 on('POST', '/api/t/:slug/products/:id/stock', async (c, b) => {
   const id = int(c.params.id, { field: 'id', min: 1 });
   const type = ['receive', 'use', 'adjust'].includes(b.type) ? b.type : fail(400, 'ประเภทรายการไม่ถูกต้อง');
@@ -997,31 +1035,276 @@ on('POST', '/api/t/:slug/products/:id/stock', async (c, b) => {
   const note = str(b.note, { field: 'หมายเหตุ', max: 300 });
   let delta;
   if (type === 'adjust') {
-    const counted = int(b.counted, { field: 'จำนวนที่นับได้', min: 0, max: 1_000_000 });
+    const counted = int(b.counted, { field: 'จำนวนที่นับได้', min: 0, max: 1_000_000_000 });
     delta = counted - p.stock;
     if (delta === 0) fail(400, 'จำนวนที่นับได้เท่ากับยอดในระบบแล้ว');
     if (!note) fail(400, 'กรุณาระบุเหตุผลการปรับยอด');
   } else {
-    const qty = int(b.qty, { field: 'จำนวน', min: 1, max: 1_000_000 });
-    delta = type === 'receive' ? qty : -qty;
+    const qty = int(b.qty, { field: 'จำนวน', min: 1, max: 1_000_000_000 });
+    const base = type === 'receive' || b.unit === 'pack' ? qty * p.pack_size : qty;
+    delta = type === 'receive' ? base : -base;
   }
   const unitCost = type === 'receive' && b.unit_cost !== undefined && b.unit_cost !== ''
     ? int(b.unit_cost, { field: 'ราคาทุนต่อหน่วย', min: 0, max: 1_000_000 }) : null;
+  const costBase = (unitCost ?? p.cost) / p.pack_size;
   const stmts = [
     // stock >= 0 CHECK makes an over-withdrawal fail the whole batch
     c.db.prepare("UPDATE products SET stock=stock+?, updated_at=datetime('now') WHERE id=? AND tenant_id=?").bind(delta, id, c.tenant.id),
     c.db
       .prepare(
-        `INSERT INTO stock_movements(tenant_id,product_id,type,qty,balance,unit_cost,note,created_by)
-         VALUES(?,?,?,?,(SELECT stock FROM products WHERE id=?),?,?,?)`
+        `INSERT INTO stock_movements(tenant_id,product_id,type,qty,balance,unit_cost,cost_value,note,created_by)
+         VALUES(?,?,?,?,(SELECT stock FROM products WHERE id=?),?,?,?,?)`
       )
-      .bind(c.tenant.id, id, type, delta, id, unitCost, note, c.user.id),
+      .bind(c.tenant.id, id, type, delta, id, unitCost, delta * costBase, note, c.user.id),
   ];
   if (unitCost !== null) stmts.push(c.db.prepare('UPDATE products SET cost=? WHERE id=?').bind(unitCost, id));
   await c.db.batch(stmts);
   const stock = await c.db.prepare('SELECT stock FROM products WHERE id=?').bind(id).first('stock');
   return { stock };
 }, A);
+
+// ---------- service recipes (วัสดุที่ใช้ต่อบริการ)
+on('GET', '/api/t/:slug/services/:id/materials', async (c) => {
+  const { results } = await c.db
+    .prepare(
+      `SELECT m.product_id, m.qty, p.name, p.unit, p.base_unit, p.pack_size, p.cost, p.active
+       FROM service_materials m JOIN products p ON p.id=m.product_id
+       WHERE m.service_id=? AND m.tenant_id=? ORDER BY p.name`
+    )
+    .bind(int(c.params.id, { field: 'id', min: 1 }), c.tenant.id)
+    .all();
+  return { materials: results.map((r) => ({ ...r, cost_value: r.qty * costPerBase(r) })) };
+}, A);
+
+on('PUT', '/api/t/:slug/services/:id/materials', async (c, b) => {
+  const sid = int(c.params.id, { field: 'id', min: 1 });
+  const svc = await c.db.prepare('SELECT id FROM services WHERE id=? AND tenant_id=?').bind(sid, c.tenant.id).first();
+  if (!svc) fail(404, 'ไม่พบบริการ');
+  const list = Array.isArray(b.materials) ? b.materials : [];
+  if (list.length > 30) fail(400, 'วัสดุต่อบริการได้ไม่เกิน 30 รายการ');
+  const seen = new Set();
+  const rows = list.map((m) => {
+    const pid = int(m.product_id, { field: 'สินค้า', min: 1, max: 2 ** 31 });
+    if (seen.has(pid)) fail(400, 'มีสินค้าซ้ำในสูตร');
+    seen.add(pid);
+    return [pid, int(m.qty, { field: 'ปริมาณที่ใช้', min: 1, max: 1_000_000 })];
+  });
+  if (rows.length) {
+    const { results } = await c.db
+      .prepare(`SELECT id FROM products WHERE tenant_id=? AND id IN (${rows.map(() => '?').join(',')})`)
+      .bind(c.tenant.id, ...rows.map((r) => r[0]))
+      .all();
+    if (results.length !== rows.length) fail(400, 'มีสินค้าที่ไม่พบในร้าน');
+  }
+  await c.db.batch([
+    c.db.prepare('DELETE FROM service_materials WHERE service_id=? AND tenant_id=?').bind(sid, c.tenant.id),
+    ...rows.map(([pid, qty]) => c.db.prepare('INSERT INTO service_materials(tenant_id,service_id,product_id,qty) VALUES(?,?,?,?)').bind(c.tenant.id, sid, pid, qty)),
+  ]);
+  return {};
+}, O);
+
+// ---------- stock counts (นับสต็อก)
+async function getCount(c, id) {
+  const cnt = await c.db.prepare('SELECT * FROM stock_counts WHERE id=? AND tenant_id=?').bind(id, c.tenant.id).first();
+  if (!cnt) fail(404, 'ไม่พบรอบนับสต็อก');
+  return cnt;
+}
+
+on('GET', '/api/t/:slug/stock-counts', async (c) => {
+  const { results } = await c.db
+    .prepare(
+      `SELECT k.*, u.display_name AS by_name, (SELECT COUNT(*) FROM stock_count_items i WHERE i.count_id=k.id) AS items
+       FROM stock_counts k LEFT JOIN users u ON u.id=k.created_by WHERE k.tenant_id=? ORDER BY k.id DESC LIMIT 30`
+    )
+    .bind(c.tenant.id)
+    .all();
+  return { counts: results };
+}, A);
+
+on('POST', '/api/t/:slug/stock-counts', async (c, b) => {
+  const scope = ['all', 'retail', 'supply'].includes(b.scope) ? b.scope : 'all';
+  const exists = await c.db.prepare("SELECT id FROM stock_counts WHERE tenant_id=? AND status='open'").bind(c.tenant.id).first('id');
+  if (exists) fail(409, 'มีรอบนับสต็อกที่ยังไม่ปิดอยู่', { count_id: exists });
+  const cnt = await c.db
+    .prepare('INSERT INTO stock_counts(tenant_id,scope,note,created_by) VALUES(?,?,?,?) RETURNING id')
+    .bind(c.tenant.id, scope, str(b.note, { field: 'หมายเหตุ', max: 200 }), c.user.id)
+    .first();
+  await c.db
+    .prepare(
+      `INSERT INTO stock_count_items(count_id,product_id,expected)
+       SELECT ?, id, stock FROM products WHERE tenant_id=? AND active=1 ${scope === 'all' ? '' : 'AND kind=?'}`
+    )
+    .bind(cnt.id, c.tenant.id, ...(scope === 'all' ? [] : [scope]))
+    .run();
+  return { id: cnt.id };
+}, O);
+
+on('GET', '/api/t/:slug/stock-counts/:id', async (c) => {
+  const cnt = await getCount(c, int(c.params.id, { field: 'id', min: 1 }));
+  const { results } = await c.db
+    .prepare(
+      `SELECT i.*, p.name, p.kind, p.brand, p.sku, p.category, p.unit, p.base_unit, p.pack_size, p.cost, p.stock AS current_stock
+       FROM stock_count_items i JOIN products p ON p.id=i.product_id WHERE i.count_id=? ORDER BY p.kind, p.category, p.name`
+    )
+    .bind(cnt.id)
+    .all();
+  return { count: cnt, items: results };
+}, A);
+
+// save counted numbers (staff can count; only the owner can finish)
+on('PUT', '/api/t/:slug/stock-counts/:id/items', async (c, b) => {
+  const cnt = await getCount(c, int(c.params.id, { field: 'id', min: 1 }));
+  if (cnt.status !== 'open') fail(409, 'รอบนับนี้ปิดไปแล้ว');
+  const items = Array.isArray(b.items) ? b.items.slice(0, 1000) : [];
+  await c.db.batch(
+    items.map((it) =>
+      c.db
+        .prepare('UPDATE stock_count_items SET counted=? WHERE count_id=? AND product_id=?')
+        .bind(
+          it.counted === null || it.counted === '' || it.counted === undefined ? null : int(it.counted, { field: 'จำนวนที่นับ', min: 0, max: 1_000_000_000 }),
+          cnt.id,
+          int(it.product_id, { field: 'สินค้า', min: 1, max: 2 ** 31 })
+        )
+    )
+  );
+  return {};
+}, A);
+
+on('POST', '/api/t/:slug/stock-counts/:id/finish', async (c) => {
+  const cnt = await getCount(c, int(c.params.id, { field: 'id', min: 1 }));
+  if (cnt.status !== 'open') fail(409, 'รอบนับนี้ปิดไปแล้ว');
+  const { results } = await c.db
+    .prepare(
+      `SELECT i.product_id, i.counted, p.stock, p.cost, p.pack_size FROM stock_count_items i JOIN products p ON p.id=i.product_id
+       WHERE i.count_id=? AND i.counted IS NOT NULL`
+    )
+    .bind(cnt.id)
+    .all();
+  if (!results.length) fail(400, 'ยังไม่ได้กรอกจำนวนที่นับ');
+  let total = 0;
+  const stmts = [];
+  for (const r of results) {
+    const variance = r.counted - r.stock; // against the stock at the moment of finishing
+    const value = variance * costPerBase(r);
+    total += value;
+    stmts.push(c.db.prepare('UPDATE stock_count_items SET variance=?, cost_value=? WHERE count_id=? AND product_id=?').bind(variance, value, cnt.id, r.product_id));
+    if (variance !== 0) {
+      stmts.push(
+        c.db.prepare("UPDATE products SET stock=?, updated_at=datetime('now') WHERE id=? AND tenant_id=?").bind(r.counted, r.product_id, c.tenant.id),
+        c.db
+          .prepare(
+            `INSERT INTO stock_movements(tenant_id,product_id,type,qty,balance,cost_value,source,ref_id,note,created_by)
+             VALUES(?,?,'adjust',?,?,?,'count',?,?,?)`
+          )
+          .bind(c.tenant.id, r.product_id, variance, r.counted, value, cnt.id, `นับสต็อก #${cnt.id}`, c.user.id)
+      );
+    }
+  }
+  stmts.push(
+    c.db
+      .prepare("UPDATE stock_counts SET status='done', items_counted=?, variance_value=?, finished_by=?, finished_at=datetime('now') WHERE id=? AND status='open'")
+      .bind(results.length, total, c.user.id, cnt.id),
+    audit(c, 'stock.count', { id: cnt.id, items: results.length, variance_value: Math.round(total) })
+  );
+  await c.db.batch(stmts);
+  return { items_counted: results.length, variance_value: Math.round(total) };
+}, O);
+
+on('POST', '/api/t/:slug/stock-counts/:id/cancel', async (c) => {
+  const cnt = await getCount(c, int(c.params.id, { field: 'id', min: 1 }));
+  if (cnt.status !== 'open') fail(409, 'รอบนับนี้ปิดไปแล้ว');
+  await c.db.prepare("UPDATE stock_counts SET status='cancelled', finished_by=?, finished_at=datetime('now') WHERE id=?").bind(c.user.id, cnt.id).run();
+  return {};
+}, O);
+
+// ---------- inventory report
+on('GET', '/api/t/:slug/stock-report', async (c) => {
+  const sp = c.url.searchParams;
+  const from = isoDate(sp.get('from') || bkkToday().slice(0, 8) + '01', { field: 'วันที่เริ่ม' });
+  const to = isoDate(sp.get('to') || bkkToday(), { field: 'วันที่สิ้นสุด' });
+  if (to < from) fail(400, 'ช่วงวันที่ไม่ถูกต้อง');
+  const tid = c.tenant.id;
+  const inRange = "date(m.created_at,'+7 hours') BETWEEN ? AND ?";
+  const [value, moves, retail, cogs, services, shortfalls, counts] = await Promise.all([
+    c.db
+      .prepare(
+        `SELECT kind, COUNT(*) items, SUM(stock*cost*1.0/pack_size) value, SUM(${LOW_SQL}) low
+         FROM products WHERE tenant_id=? AND active=1 GROUP BY kind`
+      )
+      .bind(tid)
+      .all(),
+    c.db
+      .prepare(
+        `SELECT p.id, p.name, p.kind, p.unit, p.base_unit, p.pack_size, p.stock, p.cost,
+           SUM(CASE WHEN m.type IN ('open','receive') THEN m.qty ELSE 0 END) received,
+           SUM(CASE WHEN m.type='use' AND m.source<>'service' THEN -m.qty ELSE 0 END) used_manual,
+           SUM(CASE WHEN m.type='use' AND m.source='service' THEN -m.qty ELSE 0 END) used_service,
+           SUM(CASE WHEN m.type='sale' THEN -m.qty WHEN m.type='sale_cancel' AND m.source<>'service' THEN -m.qty ELSE 0 END) sold,
+           SUM(CASE WHEN m.type='sale_cancel' AND m.source='service' THEN -m.qty ELSE 0 END) service_returned,
+           SUM(CASE WHEN m.type='adjust' THEN m.qty ELSE 0 END) adjusted,
+           SUM(CASE WHEN m.type='adjust' THEN COALESCE(m.cost_value, m.qty*p.cost*1.0/p.pack_size) ELSE 0 END) adjusted_value,
+           SUM(CASE WHEN m.type='use' THEN COALESCE(-m.cost_value, -m.qty*p.cost*1.0/p.pack_size) WHEN m.type='sale_cancel' AND m.source='service' THEN -COALESCE(m.cost_value, m.qty*p.cost*1.0/p.pack_size) ELSE 0 END) used_value
+         FROM stock_movements m JOIN products p ON p.id=m.product_id
+         WHERE m.tenant_id=? AND ${inRange} GROUP BY p.id ORDER BY p.kind, p.name`
+      )
+      .bind(tid, from, to)
+      .all(),
+    c.db
+      .prepare(
+        `SELECT i.product_id, i.name, SUM(i.qty) qty, SUM(i.line_total) revenue
+         FROM sale_items i JOIN sales s ON s.id=i.sale_id
+         WHERE s.tenant_id=? AND s.status='completed' AND i.product_id IS NOT NULL AND date(s.created_at,'+7 hours') BETWEEN ? AND ?
+         GROUP BY i.product_id ORDER BY revenue DESC`
+      )
+      .bind(tid, from, to)
+      .all(),
+    c.db
+      .prepare(
+        `SELECT m.product_id, SUM(COALESCE(-m.cost_value, -m.qty*p.cost*1.0/p.pack_size)) cogs
+         FROM stock_movements m JOIN sales s ON s.id=m.sale_id JOIN products p ON p.id=m.product_id
+         WHERE m.tenant_id=? AND m.type='sale' AND s.status='completed' AND date(s.created_at,'+7 hours') BETWEEN ? AND ?
+         GROUP BY m.product_id`
+      )
+      .bind(tid, from, to)
+      .all(),
+    c.db
+      .prepare(
+        `SELECT i.service_id, i.name, SUM(i.qty) qty, SUM(i.line_total) revenue,
+           (SELECT SUM(sm.qty*p.cost*1.0/p.pack_size) FROM service_materials sm JOIN products p ON p.id=sm.product_id WHERE sm.service_id=i.service_id) unit_material_cost
+         FROM sale_items i JOIN sales s ON s.id=i.sale_id
+         WHERE s.tenant_id=? AND s.status='completed' AND i.service_id IS NOT NULL AND date(s.created_at,'+7 hours') BETWEEN ? AND ?
+         GROUP BY i.service_id ORDER BY revenue DESC`
+      )
+      .bind(tid, from, to)
+      .all(),
+    c.db
+      .prepare(`SELECT COUNT(*) n FROM stock_movements m WHERE m.tenant_id=? AND m.source='service' AND m.note LIKE 'ในระบบไม่พอ%' AND ${inRange}`)
+      .bind(tid, from, to)
+      .first('n'),
+    c.db
+      .prepare(`SELECT id, scope, items_counted, variance_value, finished_at FROM stock_counts WHERE tenant_id=? AND status='done' AND date(finished_at,'+7 hours') BETWEEN ? AND ? ORDER BY id DESC`)
+      .bind(tid, from, to)
+      .all(),
+  ]);
+  const cogsMap = new Map(cogs.results.map((r) => [r.product_id, r.cogs]));
+  const retailRows = retail.results.map((r) => {
+    const cost = Math.round(cogsMap.get(r.product_id) || 0);
+    return { ...r, cogs: cost, profit: r.revenue - cost };
+  });
+  const svcRows = services.results.map((r) => {
+    const mat = Math.round((r.unit_material_cost || 0) * r.qty);
+    return { ...r, material_cost: mat, unit_material_cost: Math.round((r.unit_material_cost || 0) * 100) / 100, margin: r.revenue - mat };
+  });
+  return {
+    from, to,
+    stock_value: value.results.map((v) => ({ ...v, value: Math.round(v.value || 0) })),
+    movements: moves.results.map((m) => ({ ...m, adjusted_value: Math.round(m.adjusted_value || 0), used_value: Math.round(m.used_value || 0) })),
+    retail: retailRows,
+    services: svcRows,
+    shortfalls,
+    counts: counts.results.map((k) => ({ ...k, variance_value: Math.round(k.variance_value) })),
+  };
+}, O);
 
 // ------------------------------------------------------------------ staff (stylists)
 on('GET', '/api/t/:slug/staff', async (c) => {
@@ -1060,7 +1343,11 @@ on('PUT', '/api/t/:slug/staff/:id', async (c, b) => {
 on('GET', '/api/t/:slug/services', async (c) => {
   const all = c.url.searchParams.get('all') === '1';
   const { results } = await c.db
-    .prepare(`SELECT * FROM services WHERE tenant_id=? ${all ? '' : 'AND active=1'} ORDER BY category, sort_order, name`)
+    .prepare(
+      `SELECT s.*, (SELECT SUM(m.qty*p.cost*1.0/p.pack_size) FROM service_materials m JOIN products p ON p.id=m.product_id WHERE m.service_id=s.id) AS material_cost,
+        (SELECT COUNT(*) FROM service_materials m WHERE m.service_id=s.id) AS material_count
+       FROM services s WHERE s.tenant_id=? ${all ? '' : 'AND s.active=1'} ORDER BY s.category, s.sort_order, s.name`
+    )
     .bind(c.tenant.id)
     .all();
   return { services: results };
@@ -1377,8 +1664,8 @@ on('POST', '/api/t/:slug/sales', async (c, b) => {
       qty = int(it.qty ?? 1, { field: `จำนวน "${p.name}"`, min: 1, max: 999 });
       name = p.name;
       productId = p.id;
-      needQty.set(p.id, (needQty.get(p.id) || 0) + qty);
-      if (needQty.get(p.id) > p.stock) fail(409, `สต็อก "${p.name}" เหลือ ${p.stock} ${p.unit} ไม่พอขาย`);
+      needQty.set(p.id, (needQty.get(p.id) || 0) + qty * p.pack_size);
+      if (needQty.get(p.id) > p.stock) fail(409, `สต็อก "${p.name}" เหลือ ${Math.floor(p.stock / p.pack_size)} ${p.unit} ไม่พอขาย`);
     } else {
       const s = svc.get(Number(it.service_id)) || fail(400, `รายการที่ ${idx + 1}: ไม่พบบริการหรือบริการถูกปิด`);
       if (s.price_mode === 'fixed') price = s.price_min;
@@ -1404,6 +1691,19 @@ on('POST', '/api/t/:slug/sales', async (c, b) => {
     fail(409, `ยอดรวมไม่ตรงกับที่คำนวณได้ (${total.toLocaleString()} บาท) กรุณาตรวจสอบรายการอีกครั้ง`);
   }
 
+  // supplies used up by the services in this bill (from each service's recipe)
+  const svcQty = new Map();
+  for (const l of lines) if (l.serviceId) svcQty.set(l.serviceId, (svcQty.get(l.serviceId) || 0) + l.qty);
+  const matNeed = new Map();
+  if (svcQty.size) {
+    const ids = [...svcQty.keys()];
+    const { results } = await c.db
+      .prepare(`SELECT service_id, product_id, qty FROM service_materials WHERE tenant_id=? AND service_id IN (${ids.map(() => '?').join(',')})`)
+      .bind(tid, ...ids)
+      .all();
+    for (const m of results) matNeed.set(m.product_id, (matNeed.get(m.product_id) || 0) + m.qty * svcQty.get(m.service_id));
+  }
+
   const number = saleNumber();
   const saleIdSql = '(SELECT id FROM sales WHERE tenant_id=? AND sale_number=?)';
   const stmts = [
@@ -1427,10 +1727,23 @@ on('POST', '/api/t/:slug/sales', async (c, b) => {
       c.db.prepare("UPDATE products SET stock=stock-?, updated_at=datetime('now') WHERE id=? AND tenant_id=?").bind(q, pid, tid),
       c.db
         .prepare(
-          `INSERT INTO stock_movements(tenant_id,product_id,type,qty,balance,sale_id,created_by)
-           VALUES(?,?,'sale',?,(SELECT stock FROM products WHERE id=?),${saleIdSql},?)`
+          `INSERT INTO stock_movements(tenant_id,product_id,type,qty,balance,sale_id,source,cost_value,created_by)
+           SELECT ?, id, 'sale', ?, stock, ${saleIdSql}, 'sale', -? * cost * 1.0 / pack_size, ? FROM products WHERE id=?`
         )
-        .bind(tid, pid, -q, pid, tid, number, c.user.id),
+        .bind(tid, -q, tid, number, q, c.user.id, pid),
+    ]),
+    // supplies: never block a bill because the system count is off — take what is on record,
+    // note the shortfall (a hint to count stock), and value the full recipe at cost
+    ...[...matNeed].flatMap(([pid, q]) => [
+      c.db
+        .prepare(
+          `INSERT INTO stock_movements(tenant_id,product_id,type,qty,balance,sale_id,source,cost_value,note,created_by)
+           SELECT ?, id, 'use', -MIN(stock, ?), stock - MIN(stock, ?), ${saleIdSql}, 'service', -? * cost * 1.0 / pack_size,
+             CASE WHEN stock < ? THEN 'ในระบบไม่พอ ขาด ' || CAST(? - stock AS INTEGER) || ' ' || CASE WHEN base_unit <> '' THEN base_unit ELSE unit END ELSE 'ใช้ตามสูตรบริการ' END, ?
+           FROM products WHERE id=? AND tenant_id=?`
+        )
+        .bind(tid, q, q, tid, number, q, q, q, c.user.id, pid, tid),
+      c.db.prepare("UPDATE products SET stock=stock-MIN(stock, ?), updated_at=datetime('now') WHERE id=? AND tenant_id=?").bind(q, pid, tid),
     ]),
   ];
   if (appointmentId) {
@@ -1494,20 +1807,24 @@ on('POST', '/api/t/:slug/sales/:id/cancel', async (c, b) => {
         .bind(sale.appointment_id)
     );
   }
-  // return sold products to stock
-  const { results: prodLines } = await c.db
-    .prepare('SELECT product_id, SUM(qty) q FROM sale_items WHERE sale_id=? AND product_id IS NOT NULL GROUP BY product_id')
-    .bind(id)
+  // put back exactly what this bill took out (sold products and supplies used by its services)
+  const { results: back } = await c.db
+    .prepare(
+      `SELECT product_id, CASE WHEN type='use' THEN 'service' ELSE 'sale' END AS src, -SUM(qty) q, -SUM(COALESCE(cost_value,0)) v
+       FROM stock_movements WHERE sale_id=? AND tenant_id=? AND type IN ('sale','use') GROUP BY product_id, src`
+    )
+    .bind(id, c.tenant.id)
     .all();
-  for (const l of prodLines) {
+  for (const l of back) {
+    if (l.q <= 0) continue;
     stmts.push(
       c.db.prepare("UPDATE products SET stock=stock+?, updated_at=datetime('now') WHERE id=? AND tenant_id=?").bind(l.q, l.product_id, c.tenant.id),
       c.db
         .prepare(
-          `INSERT INTO stock_movements(tenant_id,product_id,type,qty,balance,sale_id,note,created_by)
-           VALUES(?,?,'sale_cancel',?,(SELECT stock FROM products WHERE id=?),?,?,?)`
+          `INSERT INTO stock_movements(tenant_id,product_id,type,qty,balance,sale_id,source,cost_value,note,created_by)
+           VALUES(?,?,'sale_cancel',?,(SELECT stock FROM products WHERE id=?),?,?,?,?,?)`
         )
-        .bind(c.tenant.id, l.product_id, l.q, l.product_id, id, reason, c.user.id)
+        .bind(c.tenant.id, l.product_id, l.q, l.product_id, id, l.src, l.v, reason, c.user.id)
     );
   }
   stmts.push(audit(c, 'sale.cancel', { number: sale.sale_number, reason }));
@@ -1531,7 +1848,7 @@ on('GET', '/api/t/:slug/dashboard', async (c) => {
     c.db.prepare(`${APPT_SELECT} WHERE a.tenant_id=? AND a.appt_date=? AND a.status<>'cancelled' ORDER BY a.start_time`).bind(tid, today).all(),
     c.db.prepare('SELECT COUNT(*) n FROM customers WHERE tenant_id=? AND active=1').bind(tid).first('n'),
     c.db
-      .prepare('SELECT id, name, kind, stock, unit, reorder_level FROM products WHERE tenant_id=? AND active=1 AND stock <= reorder_level ORDER BY stock LIMIT 10')
+      .prepare('SELECT id, name, kind, stock, unit, base_unit, pack_size, reorder_level FROM products WHERE tenant_id=? AND active=1 AND stock <= reorder_level * pack_size ORDER BY stock*1.0/pack_size LIMIT 10')
       .bind(tid)
       .all(),
   ]);
