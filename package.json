@@ -1,0 +1,18 @@
+{
+  "name": "salondesk",
+  "version": "0.4.0",
+  "description": "Multi-tenant salon management on Cloudflare Workers + D1",
+  "scripts": {
+    "dev": "wrangler dev",
+    "db:create": "wrangler d1 create salondesk-db",
+    "deploy": "wrangler deploy"
+  },
+  "license": "ISC",
+  "devDependencies": {
+    "wrangler": "^4.169.1"
+  },
+  "private": true,
+  "dependencies": {
+    "qrcode-generator": "^1.5.2"
+  }
+}

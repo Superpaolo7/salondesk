@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "salondesk",
+  "main": "src/index.js",
+  "compatibility_date": "2025-11-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "salondesk-db",
+      // ใส่ database_id ที่ได้จาก `npx wrangler d1 create salondesk-db` หรือจากหน้า D1 ใน Dashboard
+      "database_id": "3157246e-23ba-4a33-a56b-8b1482ddac46",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    // "false" = ปิดหน้าสมัครร้านใหม่ (/signup) ให้สร้างร้านได้จากหน้า /admin อย่างเดียว
+    "SIGNUP_ENABLED": "true"
+  },
+  "observability": { "enabled": true }
+  // secrets (ตั้งด้วย npx wrangler secret put <ชื่อ>):
+  //   PLATFORM_ADMIN_KEY  รหัสเข้าหน้า /admin
+  //   OMISE_SECRET_KEY    secret key ของ Opn Payments สำหรับรับชำระผ่าน TrueMoney (ไม่บังคับ)
+  //   EASYSLIP_API_KEY    API key ของ EasySlip สำหรับตรวจสลิปอัตโนมัติ (ไม่บังคับ)
+}

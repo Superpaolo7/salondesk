@@ -1,0 +1,10 @@
+PLATFORM_ADMIN_KEY=change-me-to-a-long-random-string
+
+# ---- ทดสอบในเครื่อง (ใช้ได้เฉพาะ localhost) ----
+PAYMENT_PROVIDER=mock        # หน้า TrueMoney (Opn) จำลอง
+SLIP_PROVIDER=mock           # ตรวจสลิปจำลอง: ทุกสลิปยอดตรง ผู้รับ = MOCK_RECEIVER
+MOCK_RECEIVER=8667
+
+# ---- ใช้จริง: ลบค่า mock ด้านบน แล้วตั้งเป็น secret ----
+# OMISE_SECRET_KEY=skey_test_xxx     # (ถ้าใช้ TrueMoney ผ่าน Opn)
+# EASYSLIP_API_KEY=xxxxxxxx          # (ถ้าใช้ QR + ตรวจสลิป)
