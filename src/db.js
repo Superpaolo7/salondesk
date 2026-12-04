@@ -4,12 +4,14 @@ import schemaV1 from '../migrations/0001_init.sql';
 import schemaV2 from '../migrations/0002_signup_branding_inventory.sql';
 import schemaV3 from '../migrations/0003_subscriptions.sql';
 import schemaV4 from '../migrations/0004_qr_slip.sql';
+import schemaV5 from '../migrations/0005_theme.sql';
 
 const MIGRATIONS = [
   { version: 1, sql: schemaV1 },
   { version: 2, sql: schemaV2 },
   { version: 3, sql: schemaV3 },
   { version: 4, sql: schemaV4 },
+  { version: 5, sql: schemaV5 },
 ];
 let ready = null;
 

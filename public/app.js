@@ -106,7 +106,63 @@ async function loadServices(force) { if (!S.services || force) S.services = (awa
 async function loadStaff(force) { if (!S.staff || force) S.staff = (await api('GET', '/staff')).staff; return S.staff; }
 const logoUrl = (shop = S.shop, slug = SLUG) => (shop?.logo_version ? `/api/t/${slug}/logo?v=${shop.logo_version}` : '');
 const logoImg = (size = 44, shop = S.shop) => (logoUrl(shop) ? `<img src="${logoUrl(shop)}" alt="" class="logo" style="width:${size}px;height:${size}px">` : '');
+// ------------------------------------------------------------------ themes
+const THEMES = {
+  rose:     { name: 'โรสไวน์', desc: 'อบอุ่น หรูหรา', bg: '#f7f3f1', card: '#ffffff', ink: '#2b2226', muted: '#7d7177', line: '#ebe3e0', brand: '#7a3e48' },
+  minimal:  { name: 'มินิมอล', desc: 'ขาวดำ เรียบ', bg: '#f5f5f4', card: '#ffffff', ink: '#141414', muted: '#6b6b6b', line: '#e5e5e5', brand: '#141414' },
+  ocean:    { name: 'โอเชียน', desc: 'สดใส สะอาด', bg: '#f2f6f9', card: '#ffffff', ink: '#142433', muted: '#5f7285', line: '#dfe8ef', brand: '#1f6fa8' },
+  sage:     { name: 'เซจ', desc: 'ธรรมชาติ ออร์แกนิก', bg: '#f3f5f0', card: '#ffffff', ink: '#1f2a1e', muted: '#667063', line: '#e1e7dc', brand: '#4f7a4a' },
+  gold:     { name: 'โกลด์', desc: 'ลักชัวรี่', bg: '#f8f5ef', card: '#ffffff', ink: '#2a2418', muted: '#7c715d', line: '#ece4d4', brand: '#9a7428' },
+  blush:    { name: 'บลัช', desc: 'หวาน น่ารัก', bg: '#fdf4f6', card: '#ffffff', ink: '#3a2430', muted: '#8b6f7c', line: '#f3dfe6', brand: '#c94a73' },
+  lavender: { name: 'ลาเวนเดอร์', desc: 'นุ่มนวล', bg: '#f6f4fb', card: '#ffffff', ink: '#26203a', muted: '#716a87', line: '#e6e1f2', brand: '#6a4fb3' },
+  midnight: { name: 'มิดไนท์', desc: 'โหมดมืด ทอง', dark: true, bg: '#14141a', card: '#1e1e26', ink: '#f1eef2', muted: '#a19dab', line: '#30303c', brand: '#c9a14a' },
+  noir:     { name: 'นัวร์โรส', desc: 'โหมดมืด ชมพู', dark: true, bg: '#161214', card: '#211a1d', ink: '#f4ecee', muted: '#ab9aa0', line: '#382b30', brand: '#e07a91' },
+};
+const FONTS = ['IBM Plex Sans Thai', 'Prompt', 'Kanit', 'Sarabun', 'Noto Sans Thai', 'Mitr', 'Chakra Petch', 'Noto Serif Thai'];
+const CORNERS = { sharp: ['เหลี่ยม', 6], round: ['มน', 14], soft: ['โค้งมาก', 22] };
+const ACCENTS = ['#7a3e48', '#c94a73', '#e0684b', '#d4932b', '#9a7428', '#4f7a4a', '#1a8a7a', '#1f6fa8', '#3b4fc4', '#6a4fb3', '#141414'];
+
+const hex2rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const rgb2hex = (r) => '#' + r.map((x) => Math.round(Math.max(0, Math.min(255, x))).toString(16).padStart(2, '0')).join('');
+const mix = (a, b, t) => rgb2hex(hex2rgb(a).map((v, i) => v + (hex2rgb(b)[i] - v) * t));
+const lum = (h) => { const [r, g, b] = hex2rgb(h).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const loadedFonts = new Set(['IBM Plex Sans Thai']);
+function loadFont(f) {
+  if (loadedFonts.has(f)) return; loadedFonts.add(f);
+  const l = document.createElement('link'); l.rel = 'stylesheet';
+  l.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(f).replace(/%20/g, '+')}:wght@400;500;600;700&display=swap`;
+  document.head.appendChild(l);
+}
+function themeVars(theme = {}) {
+  const p = THEMES[theme.preset] || THEMES.rose;
+  const brand = /^#[0-9a-f]{6}$/i.test(theme.brand || '') ? theme.brand : p.brand;
+  const onBrand = lum(brand) > 0.45 ? '#141414' : '#ffffff';
+  return {
+    '--bg': p.bg, '--card': p.card, '--ink': p.ink, '--muted': p.muted, '--line': p.line,
+    '--brand': brand,
+    '--brand-2': mix(brand, p.dark ? '#000000' : '#ffffff', p.dark ? 0.25 : 0.22),
+    '--brand-soft': mix(brand, p.card, p.dark ? 0.82 : 0.88),
+    '--on-brand': onBrand,
+    '--input-bg': p.dark ? mix(p.card, '#000000', 0.2) : '#ffffff',
+    '--seg-bg': p.dark ? mix(p.card, '#ffffff', 0.06) : mix(p.bg, p.ink, 0.06),
+    '--tabbar-bg': p.dark ? p.card + 'f2' : 'rgba(255,255,255,.96)',
+    '--ok-soft': p.dark ? '#1d3a2b' : '#e3f3ea', '--warn-soft': p.dark ? '#3d2f17' : '#fdf0dc', '--bad-soft': p.dark ? '#43201f' : '#fbe5e6',
+    '--radius': (CORNERS[theme.corners] || CORNERS.round)[1] + 'px',
+    '--font': `'${FONTS.includes(theme.font) ? theme.font : FONTS[0]}'`,
+    _dark: !!p.dark, _font: FONTS.includes(theme.font) ? theme.font : FONTS[0],
+  };
+}
+function applyTheme(theme) {
+  const v = themeVars(theme);
+  const root = document.documentElement;
+  for (const [k, val] of Object.entries(v)) if (k.startsWith('--')) root.style.setProperty(k, val);
+  root.style.colorScheme = v._dark ? 'dark' : 'light';
+  loadFont(v._font);
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', v['--brand']);
+}
+
 function applyBranding(shop) {
+  applyTheme(shop.theme);
   document.title = shop.name;
   let link = document.querySelector('link[rel=icon]');
   link.href = logoUrl(shop) || '/favicon.svg';
@@ -692,7 +748,7 @@ async function pageMore() {
       ${item('#staff', 'ช่าง / พนักงาน', 'รายชื่อช่างสำหรับนัดหมายและบิล')}
       ${isOwner() ? item('#billing', 'แพ็กเกจและการชำระเงิน', subText()) : ''}
       ${isOwner() ? item('#users', 'บัญชีผู้ใช้', 'เพิ่มพนักงานให้ล็อกอิน รีเซ็ตรหัสผ่าน') : ''}
-      ${item('#settings', 'ตั้งค่า', isOwner() ? 'ชื่อร้าน โลโก้ รหัสผ่าน' : 'เปลี่ยนรหัสผ่าน')}
+      ${item('#settings', 'ตั้งค่า', isOwner() ? 'ชื่อร้าน โลโก้ ธีมสี รหัสผ่าน' : 'เปลี่ยนรหัสผ่าน')}
       <div class="row" onclick="logout()"><div class="main"><div class="title" style="color:var(--bad)">ออกจากระบบ</div></div></div>
     </div>`;
 }
@@ -790,6 +846,8 @@ async function pageSettings() {
     if (sf) bindSubmit(sf, async (d) => { await api('PUT', '/shop', d); S.shop.name = d.name; S.shop.phone = d.phone; applyBranding(S.shop); toast('บันทึกข้อมูลร้านแล้ว'); });
     const lf = document.getElementById('logof');
     if (lf) mountLogoForm(lf);
+    const tf = document.getElementById('themef');
+    if (tf) mountThemeEditor(tf);
     bindSubmit(document.getElementById('pwf'), async (d) => {
       if (d.new_password !== d.confirm) throw new Error('รหัสผ่านใหม่ไม่ตรงกัน');
       await api('PUT', '/me/password', d); toast('เปลี่ยนรหัสผ่านแล้ว กรุณาเข้าสู่ระบบใหม่'); S.me = null; renderLogin();
@@ -802,6 +860,7 @@ async function pageSettings() {
         <div style="flex:1"><p class="hint" style="margin:0 0 8px">PNG / JPG / WebP ภาพสี่เหลี่ยมจัตุรัสจะสวยที่สุด ระบบย่อให้อัตโนมัติ แสดงที่หน้าล็อกอิน หน้าหลัก และไอคอนแท็บ</p>
           <div class="actions"><label class="btn primary sm">เลือกรูป<input type="file" accept="image/png,image/jpeg,image/webp" hidden data-file></label>
           ${S.shop.logo_version ? '<button class="btn sm danger" data-del>ลบโลโก้</button>' : ''}</div></div></div></div>` : ''}
+    ${isOwner() ? themeEditor() : ''}
     ${isOwner() ? `<form id="shopf" class="card"><h2>ข้อมูลร้าน</h2>
       <label class="field"><span>ชื่อร้าน</span><input name="name" required maxlength="100" value="${esc(S.shop.name)}"></label>
       <label class="field"><span>เบอร์โทรร้าน</span><input name="phone" type="tel" value="${esc(S.shop.phone || '')}"></label>
@@ -961,6 +1020,56 @@ async function pagePaymentResult(id) {
       ${ok ? '<a class="btn primary" href="#home">เข้าใช้งานร้าน</a>' : '<a class="btn primary" href="#billing">กลับไปหน้าแพ็กเกจ</a>'}
     </div></div></div>`;
 }
+
+// ------------------------------------------------------------------ theme editor
+function themeEditor() {
+  const t = S.shop.theme || {};
+  return `<div id="themef" class="card"><h2>หน้าตาร้าน</h2>
+    <p class="hint" style="margin-top:-4px">เปลี่ยนแล้วเห็นผลทันที กด "บันทึกหน้าตาร้าน" เพื่อใช้กับทุกคนในร้าน</p>
+    <div class="field"><span>ธีม</span><div class="themes">${Object.entries(THEMES).map(([k, p]) => `
+      <button type="button" class="theme-opt ${k === (t.preset || 'rose') ? 'on' : ''}" data-preset="${k}">
+        <div class="sw"><i style="background:${p.bg}"></i><i style="background:${p.card}"></i><i style="background:${p.brand}"></i></div>
+        <b>${p.name}</b><small>${p.desc}</small></button>`).join('')}</div></div>
+    <div class="field"><span>สีหลักของร้าน</span>
+      <div class="colorrow"><button type="button" data-accent="" title="ใช้สีของธีม" style="background:conic-gradient(#7a3e48,#1f6fa8,#4f7a4a,#9a7428,#7a3e48)"></button>
+        ${ACCENTS.map((c) => `<button type="button" data-accent="${c}" style="background:${c}" title="${c}"></button>`).join('')}
+        <input type="color" data-custom value="${t.brand || (THEMES[t.preset] || THEMES.rose).brand}" title="เลือกสีเอง"></div>
+      <div class="hint">ปุ่มแรก = ใช้สีของธีม · ช่องสุดท้าย = เลือกสีเอง (เช่น สีโลโก้ร้าน)</div></div>
+    <div class="grid2">
+      <label class="field"><span>ฟอนต์</span><select data-font>${FONTS.map((f) => `<option ${f === (t.font || FONTS[0]) ? 'selected' : ''}>${f}</option>`).join('')}</select></label>
+      <div class="field"><span>มุมปุ่มและการ์ด</span><div class="seg" style="margin:0">${Object.entries(CORNERS).map(([k, [l]]) => `<button type="button" data-corner="${k}" class="${k === (t.corners || 'round') ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    </div>
+    <div class="preview"><div class="stats" style="margin-bottom:10px"><div class="stat hero"><span>ตัวอย่าง ยอดขายวันนี้</span><b>12,450</b><span>18 บิล</span></div>
+      <div class="stat"><span>ลูกค้าวันนี้</span><b>16</b><span>คน</span></div></div>
+      <div class="actions"><button type="button" class="btn primary">ปุ่มหลัก</button><button type="button" class="btn">ปุ่มรอง</button></div>
+      <p style="margin:10px 0 0">สวัสดีค่ะ ยินดีต้อนรับสู่ ${esc(S.shop.name)} <span class="chip">ยืนยันแล้ว</span> <span class="chip ok">ชำระแล้ว</span></p></div>
+    <div class="actions" style="margin-top:12px"><button type="button" class="btn" data-reset>ยกเลิกการเปลี่ยน</button><button type="button" class="btn primary" data-save>บันทึกหน้าตาร้าน</button></div>
+  </div>`;
+}
+function mountThemeEditor(box) {
+  const saved = { ...(S.shop.theme || {}) };
+  const draft = { preset: 'rose', brand: '', font: FONTS[0], corners: 'round', ...saved };
+  const preview = () => applyTheme(draft);
+  box.querySelectorAll('[data-preset]').forEach((b) => (b.onclick = () => {
+    draft.preset = b.dataset.preset; draft.brand = '';
+    box.querySelectorAll('[data-preset]').forEach((x) => x.classList.toggle('on', x === b));
+    box.querySelector('[data-custom]').value = THEMES[draft.preset].brand; markAccent(); preview();
+  }));
+  const markAccent = () => box.querySelectorAll('[data-accent]').forEach((x) => x.classList.toggle('on', x.dataset.accent === (draft.brand || '')));
+  box.querySelectorAll('[data-accent]').forEach((b) => (b.onclick = () => { draft.brand = b.dataset.accent; markAccent(); preview(); }));
+  box.querySelector('[data-custom]').oninput = (e) => { draft.brand = e.target.value.toLowerCase(); markAccent(); preview(); };
+  box.querySelector('[data-font]').onchange = (e) => { draft.font = e.target.value; preview(); };
+  box.querySelectorAll('[data-corner]').forEach((b) => (b.onclick = () => { draft.corners = b.dataset.corner; box.querySelectorAll('[data-corner]').forEach((x) => x.classList.toggle('on', x === b)); preview(); }));
+  box.querySelector('[data-reset]').onclick = () => { applyTheme(saved); route(); };
+  box.querySelector('[data-save]').onclick = async (e) => {
+    e.target.disabled = true;
+    try { const r = await api('PUT', '/theme', draft); S.shop.theme = r.theme; applyTheme(r.theme); toast('บันทึกหน้าตาร้านแล้ว'); }
+    catch (ex) { toast(ex.message, true); } finally { e.target.disabled = false; }
+  };
+  markAccent();
+}
+// leaving settings without saving puts the saved theme back
+window.addEventListener('hashchange', () => { if (MODE === 'shop' && S.shop && !location.hash.startsWith('#settings')) applyTheme(S.shop.theme); });
 
 // ------------------------------------------------------------------ logo upload
 function resizeImage(file, max = 512, maxBytes = 300 * 1024, types = ['image/webp', 'image/png', 'image/jpeg']) {

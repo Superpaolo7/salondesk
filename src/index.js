@@ -239,7 +239,25 @@ on('PUT', '/api/platform/tenants/:id', async (c, b) => {
 // ------------------------------------------------------------------ auth
 on('GET', '/api/t/:slug/info', async (c) => ({ shop: shopPublic(c.tenant) }), T);
 
-const shopPublic = (t) => ({ name: t.name, slug: t.slug, phone: t.phone, logo_version: t.logo_version || 0 });
+const shopPublic = (t) => ({ name: t.name, slug: t.slug, phone: t.phone, logo_version: t.logo_version || 0, theme: parseTheme(t.theme) });
+
+// ---------- shop theme: only known values are stored, so nothing user-typed ever reaches CSS
+const THEME_PRESETS = ['rose', 'minimal', 'ocean', 'sage', 'gold', 'blush', 'lavender', 'midnight', 'noir'];
+const THEME_FONTS = ['IBM Plex Sans Thai', 'Prompt', 'Kanit', 'Sarabun', 'Noto Sans Thai', 'Mitr', 'Chakra Petch', 'Noto Serif Thai'];
+const THEME_CORNERS = ['sharp', 'round', 'soft'];
+function parseTheme(raw) {
+  try {
+    const t = raw ? JSON.parse(raw) : {};
+    return {
+      preset: THEME_PRESETS.includes(t.preset) ? t.preset : 'rose',
+      brand: /^#[0-9a-f]{6}$/i.test(t.brand || '') ? t.brand.toLowerCase() : '',
+      font: THEME_FONTS.includes(t.font) ? t.font : 'IBM Plex Sans Thai',
+      corners: THEME_CORNERS.includes(t.corners) ? t.corners : 'round',
+    };
+  } catch {
+    return parseTheme('');
+  }
+}
 
 on('POST', '/api/t/:slug/login', async (c, b) => {
   const username = str(b.username, { field: 'ชื่อผู้ใช้', required: true, max: 40 }).toLowerCase();
@@ -817,6 +835,19 @@ on('GET', '/api/platform/tenants/:id/payments', async (c) => {
     .all();
   return { payments: results };
 }, { platform: true });
+
+on('PUT', '/api/t/:slug/theme', async (c, b) => {
+  if (b.preset !== undefined && !THEME_PRESETS.includes(b.preset)) fail(400, 'ไม่พบธีมนี้');
+  if (b.brand && !/^#[0-9a-f]{6}$/i.test(b.brand)) fail(400, 'รหัสสีไม่ถูกต้อง (ต้องเป็น #RRGGBB)');
+  if (b.font !== undefined && !THEME_FONTS.includes(b.font)) fail(400, 'ไม่รองรับฟอนต์นี้');
+  if (b.corners !== undefined && !THEME_CORNERS.includes(b.corners)) fail(400, 'รูปแบบมุมไม่ถูกต้อง');
+  const theme = parseTheme(JSON.stringify(b));
+  await c.db.batch([
+    c.db.prepare('UPDATE tenants SET theme=? WHERE id=?').bind(JSON.stringify(theme), c.tenant.id),
+    audit(c, 'shop.theme', theme),
+  ]);
+  return { theme };
+}, O);
 
 // ------------------------------------------------------------------ shop logo
 const LOGO_MAX_BYTES = 300 * 1024;
