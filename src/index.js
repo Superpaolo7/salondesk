@@ -1,5 +1,8 @@
 // SalonDesk — multi-tenant salon management on Cloudflare Workers + D1.
 import { ensureSchema } from './db.js';
+import {
+  PLATFORM, DEFAULT_PREFS, seal, lineCall, getChannel, pushLine, notify, later, apptConfirmText, createLinkCode, handleWebhook, runScheduled,
+} from './notify.js';
 import qrcode from 'qrcode-generator';
 import { inspect as inspectQR, withAmount } from './thaiqr.js';
 import {
@@ -24,6 +27,10 @@ const on = (method, pattern, handler, opts = {}) => {
 };
 
 export default {
+  // Cloudflare Cron Trigger (wrangler.jsonc → triggers.crons): reminders, daily summaries, expiry alerts
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil((async () => { await ensureSchema(env.DB); await runScheduled(env, env.DB); })());
+  },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
@@ -60,7 +67,7 @@ export default {
             ? 'ร้านนี้หมดอายุการใช้งาน กรุณาติดต่อเจ้าของร้านเพื่อต่ออายุ'
             : 'หมดช่วงทดลองใช้หรือหมดอายุแพ็กเกจ กรุณาชำระเงินเพื่อใช้งานต่อ', { code: 'subscription_expired' });
         }
-        const body = request.method === 'GET' ? {} : await readJson(request);
+        const body = request.method === 'GET' || r.raw ? {} : await readJson(request);
         const out = await r.handler(c, body);
         return out instanceof Response ? out : json({ ok: true, ...out });
       }
@@ -220,6 +227,7 @@ on('POST', '/api/signup', async (c, b) => {
     .bind(ip, windowStart, windowStart)
     .run();
   const { tenant, user } = await createTenant(c, b, 'signup');
+  later(c, notify(c.env, c.db, PLATFORM, { kind: 'signup', pref: true, title: `🆕 ร้านใหม่สมัคร: ${tenant.name}`, body: `/t/${tenant.slug}/${tenant.phone ? ' · ' + tenant.phone : ''}` }));
   // log the new owner straight in
   return issueSession(c, tenant, user, { slug: tenant.slug, url: `/t/${tenant.slug}/` });
 });
@@ -433,6 +441,11 @@ async function applyPayment(c, pay, status, failureMessage = null) {
         .bind(t.paid_until, t.paid_until, pay.id),
       c.db.prepare('INSERT INTO audit_log(tenant_id,action,detail) VALUES(?,?,?)').bind(pay.tenant_id, 'billing.paid', `${pay.provider} #${pay.id} ${pay.amount}฿ +${pay.days}d → ${t.paid_until}`),
     ]);
+    const shop = await c.db.prepare('SELECT name FROM tenants WHERE id=?').bind(pay.tenant_id).first('name');
+    later(c, Promise.all([
+      notify(c.env, c.db, pay.tenant_id, { kind: 'payment', title: 'ชำระค่าแพ็กเกจสำเร็จ', body: `${pay.plan_name} · ใช้งานได้ถึง ${t.paid_until.slice(0, 10)}`, link: '#billing' }),
+      notify(c.env, c.db, PLATFORM, { kind: 'payment', pref: true, title: `💰 ${shop} ชำระ ${pay.amount.toLocaleString()} บาท`, body: `${pay.plan_name} (${pay.provider})` }),
+    ]));
   } else if (status === 'failed' || status === 'expired') {
     await c.db
       .prepare("UPDATE payments SET status=?, failure_message=? WHERE id=? AND status='pending'")
@@ -672,6 +685,7 @@ on('POST', '/api/t/:slug/billing/payments/:id/slip', async (c) => {
   const toReview = async (why) => {
     await c.db.prepare("UPDATE payments SET slip_status='review', slip_note=?, slip_amount=? WHERE id=?").bind(why, r.amount ?? null, pay.id).run();
     await c.db.prepare('INSERT INTO audit_log(tenant_id,action,detail) VALUES(?,?,?)').bind(pay.tenant_id, 'billing.slip_review', `#${pay.id} ${why}`).run();
+    later(c, notify(c.env, c.db, PLATFORM, { kind: 'slip_review', pref: true, dedupe: `slip:${pay.id}`, title: `🧾 สลิปรอตรวจ: ${c.tenant.name} ${pay.amount.toLocaleString()} บาท`, body: why }));
     return { result: 'review', message: 'ได้รับสลิปแล้ว รอผู้ให้บริการตรวจสอบ ปกติไม่เกิน 1 วันทำการ' };
   };
   const reject = async (why) => {
@@ -848,6 +862,191 @@ on('PUT', '/api/t/:slug/theme', async (c, b) => {
   ]);
   return { theme };
 }, O);
+
+// ------------------------------------------------------------------ notifications & LINE
+async function afterAppointmentCreated(c, id) {
+  const a = await c.db.prepare(`${APPT_SELECT} WHERE a.id=?`).bind(id).first();
+  if (!a) return;
+  await notify(c.env, c.db, c.tenant.id, {
+    kind: 'appt_new', pref: 'owner_new_appt', link: `#appointments?date=${a.appt_date}`,
+    title: `📅 นัดใหม่: ${a.full_name}`,
+    body: `${a.appt_date} ${a.start_time} น. · ${a.services || '-'}${a.staff_name ? ' · ช่าง' + a.staff_name : ''} (บันทึกโดย ${c.user.display_name})`,
+  });
+  const cust = await c.db.prepare('SELECT line_user_id FROM customers WHERE id=?').bind(a.customer_id).first('line_user_id');
+  if (!cust) return;
+  const ch = await getChannel(c.env, c.db, c.tenant.id);
+  if (ch?.prefs.cust_confirm) await pushLine(c.env, c.db, c.tenant.id, cust, apptConfirmText(c.tenant.name, a), 'appt_confirm', `appt:${a.id}:confirm`, ch);
+}
+
+async function checkLowStock(c, ids) {
+  const uniq = [...new Set(ids)].filter(Boolean);
+  if (!uniq.length) return;
+  const { results } = await c.db
+    .prepare(`SELECT id, name, stock, unit, base_unit, pack_size, reorder_level FROM products WHERE tenant_id=? AND active=1 AND stock <= reorder_level * pack_size AND id IN (${uniq.map(() => '?').join(',')})`)
+    .bind(c.tenant.id, ...uniq)
+    .all();
+  for (const p of results) {
+    const left = p.pack_size > 1 ? `${Math.floor(p.stock / p.pack_size)} ${p.unit} ${p.stock % p.pack_size} ${p.base_unit}` : `${p.stock} ${p.unit}`;
+    await notify(c.env, c.db, c.tenant.id, {
+      kind: 'low_stock', pref: 'owner_low_stock', dedupe: `low:${p.id}:${bkkToday()}`, link: '#stock?f=low',
+      title: `📦 ${p.stock ? 'ใกล้หมด' : 'หมดแล้ว'}: ${p.name}`, body: `เหลือ ${left} (สั่งเมื่อเหลือ ${p.reorder_level} ${p.unit})`,
+    });
+  }
+}
+
+async function listNotifications(c, tenantId) {
+  const limit = Math.min(100, Math.max(1, Number(c.url.searchParams.get('limit')) || 50));
+  const [{ results }, unread] = await Promise.all([
+    c.db.prepare('SELECT id, kind, title, body, link, created_at, read_at FROM notifications WHERE tenant_id=? ORDER BY id DESC LIMIT ?').bind(tenantId, limit).all(),
+    c.db.prepare('SELECT COUNT(*) n FROM notifications WHERE tenant_id=? AND read_at IS NULL').bind(tenantId).first('n'),
+  ]);
+  return { notifications: results, unread };
+}
+async function markRead(c, tenantId, b) {
+  if (b.all) await c.db.prepare("UPDATE notifications SET read_at=datetime('now') WHERE tenant_id=? AND read_at IS NULL").bind(tenantId).run();
+  else {
+    const ids = (Array.isArray(b.ids) ? b.ids : []).slice(0, 200).map((x) => int(x, { field: 'id', min: 1, max: 2 ** 31 }));
+    if (ids.length) await c.db.prepare(`UPDATE notifications SET read_at=datetime('now') WHERE tenant_id=? AND read_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`).bind(tenantId, ...ids).run();
+  }
+  return {};
+}
+on('GET', '/api/t/:slug/notifications', (c) => listNotifications(c, c.tenant.id), AX);
+on('POST', '/api/t/:slug/notifications/read', (c, b) => markRead(c, c.tenant.id, b), AX);
+on('GET', '/api/platform/notifications', (c) => listNotifications(c, PLATFORM), { platform: true });
+on('POST', '/api/platform/notifications/read', (c, b) => markRead(c, PLATFORM, b), { platform: true });
+
+// ---- LINE OA settings (shared by shops and the platform owner)
+const chatUrl = (basicId, text) => `https://line.me/R/oaMessage/${encodeURIComponent(basicId)}/?${encodeURIComponent(text)}`;
+const webhookUrl = (c, slug) => `${c.url.origin}/api/line/webhook/${slug}`;
+
+async function lineSettings(c, tenantId, slug) {
+  const row = await c.db.prepare('SELECT basic_id, bot_name, prefs, updated_at FROM line_channels WHERE tenant_id=?').bind(tenantId).first();
+  const { results: recipients } = await c.db
+    .prepare('SELECT r.line_user_id, r.display_name, r.created_at, u.display_name AS app_user FROM line_recipients r LEFT JOIN users u ON u.id=r.user_id WHERE r.tenant_id=? ORDER BY r.created_at')
+    .bind(tenantId)
+    .all();
+  const month = await c.db
+    .prepare("SELECT COUNT(*) n FROM line_messages WHERE tenant_id=? AND status='sent' AND created_at >= datetime('now','start of month')")
+    .bind(tenantId)
+    .first('n');
+  let quota = null;
+  const ch = row ? await getChannel(c.env, c.db, tenantId) : null;
+  if (row && !ch) quota = { error: 'อ่านข้อมูล LINE ที่บันทึกไว้ไม่ได้ (รหัสแอดมินอาจถูกเปลี่ยน) กรุณาบันทึก Channel secret และ token ใหม่' };
+  if (ch) {
+    try {
+      const [q, used] = await Promise.all([lineCall(c.env, ch.token, 'GET', '/v2/bot/message/quota'), lineCall(c.env, ch.token, 'GET', '/v2/bot/message/quota/consumption')]);
+      quota = { type: q.type, limit: q.value ?? null, used: used.totalUsage ?? null };
+    } catch (e) { quota = { error: e.message }; }
+  }
+  return {
+    configured: !!row, basic_id: row?.basic_id || '', bot_name: row?.bot_name || '',
+    prefs: { ...DEFAULT_PREFS, ...JSON.parse(row?.prefs || '{}') },
+    webhook_url: webhookUrl(c, slug), recipients, sent_this_month: month, quota,
+  };
+}
+
+async function saveLine(c, tenantId, b) {
+  const secret = str(b.channel_secret, { field: 'Channel secret', max: 100 });
+  const token = str(b.channel_access_token, { field: 'Channel access token', max: 400 });
+  const existing = await getChannel(c.env, c.db, tenantId);
+  if (!existing && (!secret || !token)) fail(400, 'กรุณากรอก Channel secret และ Channel access token');
+  if (secret && !/^[0-9a-f]{32}$/i.test(secret)) fail(400, 'Channel secret ต้องเป็นตัวอักษร 0-9 a-f ยาว 32 ตัว');
+  const useToken = token || existing.token;
+  let info;
+  try { info = await lineCall(c.env, useToken, 'GET', '/v2/bot/info'); }
+  catch (e) { fail(400, `เชื่อมต่อ LINE ไม่สำเร็จ: ${e.message} — ตรวจสอบ Channel access token อีกครั้ง`); }
+  await c.db
+    .prepare(
+      `INSERT INTO line_channels(tenant_id,secret_enc,token_enc,basic_id,bot_name,updated_at) VALUES(?,?,?,?,?,datetime('now'))
+       ON CONFLICT(tenant_id) DO UPDATE SET secret_enc=excluded.secret_enc, token_enc=excluded.token_enc, basic_id=excluded.basic_id, bot_name=excluded.bot_name, updated_at=excluded.updated_at`
+    )
+    .bind(tenantId, await seal(c.env, secret || existing.secret), await seal(c.env, useToken), info.basicId || '', info.displayName || '')
+    .run();
+  return { basic_id: info.basicId || '', bot_name: info.displayName || '' };
+}
+
+async function linkCode(c, tenantId, kind, refId) {
+  const ch = await c.db.prepare('SELECT basic_id FROM line_channels WHERE tenant_id=?').bind(tenantId).first();
+  if (!ch) fail(400, 'ยังไม่ได้ตั้งค่า LINE OA');
+  const code = await createLinkCode(c.db, tenantId, kind, refId);
+  return { code, basic_id: ch.basic_id, chat_url: ch.basic_id ? chatUrl(ch.basic_id, `เชื่อมบัญชี ${code}`) : '' };
+}
+
+on('GET', '/api/t/:slug/line', (c) => lineSettings(c, c.tenant.id, c.tenant.slug), O);
+on('PUT', '/api/t/:slug/line', (c, b) => saveLine(c, c.tenant.id, b), O);
+on('PUT', '/api/t/:slug/line/prefs', async (c, b) => {
+  const prefs = Object.fromEntries(Object.keys(DEFAULT_PREFS).map((k) => [k, b[k] === undefined ? DEFAULT_PREFS[k] : !!b[k]]));
+  const r = await c.db.prepare('UPDATE line_channels SET prefs=? WHERE tenant_id=?').bind(JSON.stringify(prefs), c.tenant.id).run();
+  if (!r.meta.changes) fail(400, 'ยังไม่ได้ตั้งค่า LINE OA');
+  return { prefs };
+}, O);
+on('DELETE', '/api/t/:slug/line', async (c) => {
+  await c.db.batch([
+    c.db.prepare('DELETE FROM line_channels WHERE tenant_id=?').bind(c.tenant.id),
+    c.db.prepare('DELETE FROM line_recipients WHERE tenant_id=?').bind(c.tenant.id),
+    c.db.prepare('UPDATE customers SET line_user_id=NULL WHERE tenant_id=?').bind(c.tenant.id),
+    audit(c, 'line.disconnect', ''),
+  ]);
+  return {};
+}, O);
+on('POST', '/api/t/:slug/line/link-owner', (c) => linkCode(c, c.tenant.id, 'owner', c.user.id), O);
+on('DELETE', '/api/t/:slug/line/recipients/:uid', async (c) => {
+  await c.db.prepare('DELETE FROM line_recipients WHERE tenant_id=? AND line_user_id=?').bind(c.tenant.id, c.params.uid).run();
+  return {};
+}, O);
+on('POST', '/api/t/:slug/line/test', async (c) => {
+  const { results } = await c.db.prepare('SELECT line_user_id FROM line_recipients WHERE tenant_id=?').bind(c.tenant.id).all();
+  if (!results.length) fail(400, 'ยังไม่มี LINE ที่เชื่อมรับแจ้งเตือน');
+  let ok = 0;
+  for (const r of results) if (await pushLine(c.env, c.db, c.tenant.id, r.line_user_id, `🔔 ทดสอบการแจ้งเตือนจาก ${c.tenant.name}\nระบบ SalonDesk เชื่อมต่อ LINE เรียบร้อยแล้ว`, 'test')) ok++;
+  if (!ok) fail(502, 'ส่งไม่สำเร็จ ตรวจสอบ Channel access token หรือโควตาข้อความของ LINE OA');
+  return { sent: ok };
+}, O);
+on('POST', '/api/t/:slug/customers/:id/line-link', async (c) => {
+  const id = int(c.params.id, { field: 'id', min: 1 });
+  const cu = await c.db.prepare('SELECT id FROM customers WHERE id=? AND tenant_id=? AND active=1').bind(id, c.tenant.id).first();
+  if (!cu) fail(404, 'ไม่พบลูกค้า');
+  return linkCode(c, c.tenant.id, 'customer', id);
+}, A);
+on('DELETE', '/api/t/:slug/customers/:id/line', async (c) => {
+  await c.db.prepare("UPDATE customers SET line_user_id=NULL, updated_at=datetime('now') WHERE id=? AND tenant_id=?").bind(int(c.params.id, { field: 'id', min: 1 }), c.tenant.id).run();
+  return {};
+}, A);
+// QR that opens the shop's LINE chat with the link code already typed
+on('GET', '/api/t/:slug/line/qr.svg', async (c) => {
+  const code = (c.url.searchParams.get('code') || '').toUpperCase();
+  if (!/^SD[A-F0-9]{6}$/.test(code)) fail(400, 'รหัสไม่ถูกต้อง');
+  const link = await c.db.prepare('SELECT 1 FROM line_link_codes WHERE code=? AND tenant_id=?').bind(code, c.tenant.id).first();
+  const ch = await c.db.prepare('SELECT basic_id FROM line_channels WHERE tenant_id=?').bind(c.tenant.id).first();
+  if (!link || !ch?.basic_id) fail(404, 'ไม่พบรหัส');
+  const q = qrcode(0, 'M');
+  q.addData(chatUrl(ch.basic_id, `เชื่อมบัญชี ${code}`));
+  q.make();
+  return new Response(q.createSvgTag({ cellSize: 6, margin: 4, scalable: true }), { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' } });
+}, A);
+
+// LINE webhooks: one per shop, plus one for the platform owner's own OA
+on('POST', '/api/line/webhook/:slug', async (c) => {
+  if (c.params.slug === '_platform') return handleWebhook(c.env, c.db, PLATFORM, c.request, 'SalonDesk');
+  const t = await c.db.prepare('SELECT id, name FROM tenants WHERE slug=?').bind(c.params.slug).first();
+  if (!t) return new Response('not found', { status: 404 });
+  return handleWebhook(c.env, c.db, t.id, c.request, t.name);
+}, { raw: true });
+
+on('GET', '/api/platform/line', (c) => lineSettings(c, PLATFORM, '_platform'), { platform: true });
+on('PUT', '/api/platform/line', (c, b) => saveLine(c, PLATFORM, b), { platform: true });
+on('POST', '/api/platform/line/link', (c) => linkCode(c, PLATFORM, 'owner', null), { platform: true });
+on('POST', '/api/platform/line/test', async (c) => {
+  const { results } = await c.db.prepare('SELECT line_user_id FROM line_recipients WHERE tenant_id=?').bind(PLATFORM).all();
+  if (!results.length) fail(400, 'ยังไม่มี LINE ที่เชื่อมรับแจ้งเตือน');
+  let ok = 0;
+  for (const r of results) if (await pushLine(c.env, c.db, PLATFORM, r.line_user_id, '🔔 ทดสอบการแจ้งเตือนผู้ดูแล SalonDesk', 'test')) ok++;
+  return { sent: ok };
+}, { platform: true });
+on('DELETE', '/api/platform/line/recipients/:uid', async (c) => {
+  await c.db.prepare('DELETE FROM line_recipients WHERE tenant_id=? AND line_user_id=?').bind(PLATFORM, c.params.uid).run();
+  return {};
+}, { platform: true });
 
 // ------------------------------------------------------------------ shop logo
 const LOGO_MAX_BYTES = 300 * 1024;
@@ -1060,6 +1259,7 @@ on('POST', '/api/t/:slug/products/:id/stock', async (c, b) => {
   if (unitCost !== null) stmts.push(c.db.prepare('UPDATE products SET cost=? WHERE id=?').bind(unitCost, id));
   await c.db.batch(stmts);
   const stock = await c.db.prepare('SELECT stock FROM products WHERE id=?').bind(id).first('stock');
+  if (delta < 0) later(c, checkLowStock(c, [id]));
   return { stock };
 }, A);
 
@@ -1564,6 +1764,7 @@ on('POST', '/api/t/:slug/appointments', async (c, b) => {
     await c.db.prepare('DELETE FROM appointments WHERE id=?').bind(a.id).run();
     throw e;
   }
+  later(c, afterAppointmentCreated(c, a.id));
   return { id: a.id, end_time: v.end };
 }, A);
 
@@ -1590,6 +1791,12 @@ on('POST', '/api/t/:slug/appointments/:id/status', async (c, b) => {
   if (!cur) fail(404, 'ไม่พบนัดหมาย');
   if (cur.status === 'completed') fail(409, 'นัดหมายนี้ชำระเงินแล้ว ต้องยกเลิกบิลก่อนจึงจะเปลี่ยนสถานะได้');
   await c.db.prepare("UPDATE appointments SET status=?, updated_at=datetime('now') WHERE id=?").bind(b.status, id).run();
+  if (b.status === 'cancelled' || b.status === 'no_show') {
+    later(c, (async () => {
+      const a = await c.db.prepare(`${APPT_SELECT} WHERE a.id=?`).bind(id).first();
+      await notify(c.env, c.db, c.tenant.id, { kind: 'appt_' + b.status, title: `${b.status === 'cancelled' ? 'ยกเลิกนัด' : 'ลูกค้าไม่มาตามนัด'}: ${a.full_name}`, body: `${a.appt_date} ${a.start_time} · โดย ${c.user.display_name}`, link: `#appointments?date=${a.appt_date}` });
+    })());
+  }
   return {};
 }, A);
 
@@ -1754,6 +1961,7 @@ on('POST', '/api/t/:slug/sales', async (c, b) => {
   stmts.push(audit(c, 'sale.create', { number, total }));
   await c.db.batch(stmts); // atomic: all or nothing
   const row = await c.db.prepare('SELECT id FROM sales WHERE tenant_id=? AND sale_number=?').bind(tid, number).first();
+  later(c, checkLowStock(c, [...needQty.keys(), ...matNeed.keys()]));
   return { id: row.id, sale_number: number, total };
 }, A);
 
@@ -1828,6 +2036,7 @@ on('POST', '/api/t/:slug/sales/:id/cancel', async (c, b) => {
     );
   }
   stmts.push(audit(c, 'sale.cancel', { number: sale.sale_number, reason }));
+  later(c, notify(c.env, c.db, c.tenant.id, { kind: 'bill_cancel', pref: 'owner_bill_cancel', title: `⚠️ ยกเลิกบิล ${sale.sale_number} (${sale.total.toLocaleString()} บาท)`, body: `เหตุผล: ${reason} · โดย ${c.user.display_name}`, link: `#sale/${id}` }));
   await c.db.batch(stmts);
   return {};
 }, O);

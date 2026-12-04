@@ -193,3 +193,11 @@ table.t td.n, table.t th.n { text-align: right; font-variant-numeric: tabular-nu
 input[type=color] { padding: 2px; width: 44px; height: 38px; min-height: 0; }
 .preview { border: 1px dashed var(--line); border-radius: var(--radius); padding: 12px; }
 @media (min-width: 640px) { .themes { grid-template-columns: repeat(4, 1fr); } }
+
+/* notifications */
+#bell { position: fixed; top: calc(10px + env(safe-area-inset-top)); right: max(12px, calc(50% - 348px)); z-index: 25; width: 42px; height: 42px; border-radius: 50%; background: var(--card); border: 1px solid var(--line); display: grid; place-items: center; color: var(--ink); box-shadow: 0 2px 8px rgba(0,0,0,.06); }
+#bell svg { width: 22px; height: 22px; }
+#bell span { position: absolute; top: -4px; right: -4px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 10px; background: var(--bad); color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+.head { padding-right: 48px; }
+.noti.unread { border-color: var(--brand-2); background: var(--brand-soft); }
+.noti .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--brand); flex: none; }

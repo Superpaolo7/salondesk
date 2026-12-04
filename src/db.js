@@ -6,6 +6,7 @@ import schemaV3 from '../migrations/0003_subscriptions.sql';
 import schemaV4 from '../migrations/0004_qr_slip.sql';
 import schemaV5 from '../migrations/0005_theme.sql';
 import schemaV6 from '../migrations/0006_inventory_v2.sql';
+import schemaV7 from '../migrations/0007_notifications.sql';
 
 const MIGRATIONS = [
   { version: 1, sql: schemaV1 },
@@ -14,6 +15,7 @@ const MIGRATIONS = [
   { version: 4, sql: schemaV4 },
   { version: 5, sql: schemaV5 },
   { version: 6, sql: schemaV6 },
+  { version: 7, sql: schemaV7 },
 ];
 let ready = null;
 

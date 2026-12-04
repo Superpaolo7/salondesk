@@ -178,9 +178,25 @@ const ICONS = {
   customers: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.8.8 3 2.6 3.5 5.2"/>',
   more: '<path d="M4 6h16M4 12h16M4 18h16"/>',
 };
+let bellTimer;
+function renderBell() {
+  let b = document.getElementById('bell');
+  if (!b) {
+    b = document.createElement('a'); b.id = 'bell'; b.href = '#notifications'; b.setAttribute('aria-label', 'การแจ้งเตือน');
+    b.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 16v-5a6 6 0 1 0-12 0v5l-2 2h16z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg><span data-n hidden></span>';
+    document.body.appendChild(b);
+  }
+  b.hidden = false;
+  const tick = async () => {
+    if (!S.me) return;
+    try { const r = await api('GET', '/notifications?limit=1'); const n = b.querySelector('[data-n]'); n.hidden = !r.unread; n.textContent = r.unread > 99 ? '99+' : r.unread; } catch {}
+  };
+  clearInterval(bellTimer); bellTimer = setInterval(tick, 60000); tick();
+}
 function renderTabbar(active) {
   const tabs = [['home', 'หน้าหลัก'], ['appointments', 'นัดหมาย'], ['pos', 'เปิดบิล'], ['customers', 'ลูกค้า'], ['more', 'เมนู']];
   $tabbar.hidden = false;
+  if (!document.getElementById('bell') && MODE === 'shop') renderBell();
   $tabbar.innerHTML = `<div class="inner">${tabs.map(([k, l]) =>
     `<a href="#${k}" class="${k === active ? 'on' : ''}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>${l}</a>`).join('')}</div>`;
 }
@@ -201,6 +217,7 @@ async function bootShop() {
 
 async function renderLogin() {
   $tabbar.hidden = true; closeSheet();
+  const bell = document.getElementById('bell'); if (bell) bell.hidden = true; clearInterval(bellTimer);
   let name = 'SalonDesk', info = null;
   try { info = (await api('GET', '/info')).shop; name = info.name; applyBranding(info); } catch (e) { if (e.status === 404 || e.status === 403) { $app.innerHTML = `<div class="login"><div class="card"><h1>SalonDesk</h1><div class="error">${esc(e.message)}</div></div></div>`; return; } }
   document.title = name;
@@ -241,6 +258,8 @@ const ROUTES = [
   [/^settings$/, 'more', pageSettings],
   [/^more$/, 'more', pageMore],
   [/^billing$/, 'more', pageBilling],
+  [/^notifications$/, 'home', pageNotifications],
+  [/^line$/, 'more', pageLine],
 ];
 let routeSeq = 0;
 async function route() {
@@ -251,7 +270,7 @@ async function route() {
   const r = ROUTES.find(([re]) => re.test(h)) || ROUTES[0];
   const seq = ++routeSeq;
   renderTabbar(r[1]);
-  if (S.sub?.state === 'expired') $tabbar.hidden = true;
+  if (S.sub?.state === 'expired') { $tabbar.hidden = true; const bl = document.getElementById('bell'); if (bl) bl.hidden = true; }
   $app.innerHTML = '<div class="boot">กำลังโหลด…</div>';
   try {
     const html = await r[2](...(h.match(r[0]) || []).slice(1));
@@ -496,6 +515,7 @@ async function pageCustomer(id) {
     <div class="card"><dl class="kv">
       <dt>โทร</dt><dd>${c.phone ? `<a href="tel:${esc(c.phone)}">${esc(c.phone)}</a>` : '-'}</dd>
       <dt>วันเกิด</dt><dd>${c.birthday ? thDate(c.birthday, true) : '-'}</dd>
+      <dt>LINE</dt><dd>${c.line_user_id ? `<span class="chip ok">เชื่อมแล้ว</span> <button class="btn sm" onclick="unlinkCustomerLine(${c.id})">ยกเลิก</button>` : `<button class="btn sm" onclick="customerLineLink(${c.id})">เชื่อม LINE</button>`}</dd>
       <dt>มาล่าสุด</dt><dd>${thDateTime(c.last_visit)}</dd>
       <dt>เป็นลูกค้าตั้งแต่</dt><dd>${thDateTime(c.created_at)}</dd>
       ${c.note ? `<dt>หมายเหตุ</dt><dd>${esc(c.note)}</dd>` : ''}</dl></div>
@@ -749,6 +769,8 @@ async function pageMore() {
       ${item('#stock', 'สต็อกสินค้า', 'สินค้าขาย ของใช้ในร้าน รับเข้า เบิกใช้')}
       ${item('#services', 'บริการและราคา', 'ราคา ระยะเวลา หมวดหมู่')}
       ${item('#staff', 'ช่าง / พนักงาน', 'รายชื่อช่างสำหรับนัดหมายและบิล')}
+      ${item('#notifications', 'การแจ้งเตือน', 'นัดใหม่ ของใกล้หมด บิลถูกยกเลิก')}
+      ${isOwner() ? item('#line', 'แจ้งเตือนผ่าน LINE', 'เชื่อม LINE OA ของร้าน เตือนลูกค้าก่อนนัด สรุปยอดรายวัน') : ''}
       ${isOwner() ? item('#billing', 'แพ็กเกจและการชำระเงิน', subText()) : ''}
       ${isOwner() ? item('#users', 'บัญชีผู้ใช้', 'เพิ่มพนักงานให้ล็อกอิน รีเซ็ตรหัสผ่าน') : ''}
       ${item('#settings', 'ตั้งค่า', isOwner() ? 'ชื่อร้าน โลโก้ ธีมสี รหัสผ่าน' : 'เปลี่ยนรหัสผ่าน')}
@@ -1458,13 +1480,120 @@ function exportStockCsv() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+// ------------------------------------------------------------------ notifications
+const NOTI_ICON = { appt_new: '📅', appt_cancelled: '🚫', appt_no_show: '⌛', bill_cancel: '⚠️', low_stock: '📦', subscription: '⏳', payment: '💰', line_linked: '💬', signup: '🆕', slip_review: '🧾' };
+function notiList(items, onOpen) {
+  return items.length ? `<div class="list">${items.map((n) => `<div class="row noti ${n.read_at ? '' : 'unread'}" data-nid="${n.id}" data-link="${esc(n.link)}">
+    <span style="font-size:20px">${NOTI_ICON[n.kind] || '🔔'}</span>
+    <div class="main"><div class="title">${esc(n.title)}</div>${n.body ? `<div class="meta" style="white-space:normal">${esc(n.body)}</div>` : ''}<div class="hint">${thDateTime(n.created_at)}</div></div>
+    ${n.read_at ? '' : '<span class="dot"></span>'}</div>`).join('')}</div>` : '<div class="empty">ยังไม่มีการแจ้งเตือน</div>';
+}
+async function pageNotifications() {
+  const r = await api('GET', '/notifications?limit=80');
+  after(() => {
+    document.querySelectorAll('.noti').forEach((el) => (el.onclick = async () => {
+      if (el.classList.contains('unread')) await api('POST', '/notifications/read', { ids: [Number(el.dataset.nid)] }).catch(() => {});
+      if (el.dataset.link) location.hash = el.dataset.link; else route();
+    }));
+    const all = document.getElementById('readall');
+    if (all) all.onclick = async () => { await api('POST', '/notifications/read', { all: true }); renderBell(); route(); };
+  });
+  return `${head('การแจ้งเตือน', r.unread ? `ยังไม่ได้อ่าน ${r.unread} รายการ` : 'อ่านครบแล้ว', '#home')}
+    ${r.unread ? '<button class="btn block" id="readall" style="margin-bottom:12px">อ่านทั้งหมดแล้ว</button>' : ''}
+    ${notiList(r.notifications)}
+    ${isOwner() ? '<p class="hint" style="text-align:center;margin-top:14px">อยากได้แจ้งเตือนเข้า LINE ด้วย? <a href="#line">ตั้งค่า LINE</a></p>' : ''}`;
+}
+
+// ------------------------------------------------------------------ LINE settings
+const PREF_LABELS = [
+  ['owner_new_appt', 'นัดหมายใหม่', 'เจ้าของร้าน'], ['owner_bill_cancel', 'บิลถูกยกเลิก', 'เจ้าของร้าน'], ['owner_low_stock', 'ของใกล้หมด / หมด', 'เจ้าของร้าน'],
+  ['owner_daily_summary', 'สรุปยอดขายทุกวัน 21:00', 'เจ้าของร้าน'], ['owner_subscription', 'แพ็กเกจ SalonDesk ใกล้หมด', 'เจ้าของร้าน'],
+  ['cust_confirm', 'ยืนยันนัดทันทีที่ร้านบันทึกนัด', 'ลูกค้า'], ['cust_remind_1d', 'เตือนก่อนนัด 1 วัน', 'ลูกค้า'], ['cust_remind_2h', 'เตือนก่อนนัด 2 ชั่วโมง', 'ลูกค้า'], ['cust_birthday', 'อวยพรวันเกิด 09:00', 'ลูกค้า'],
+];
+function lineSetupHtml(d, prefix = '') {
+  return `<form id="${prefix}linef" class="card"><h2>${d.configured ? `เชื่อมต่อแล้ว: ${esc(d.bot_name)} ${esc(d.basic_id)}` : 'ขั้นตอนเชื่อม LINE OA'}</h2>
+    ${d.configured ? '' : `<ol class="steps">
+      <li>สร้าง LINE Official Account (ฟรี) ที่ <a href="https://manager.line.biz" target="_blank" rel="noopener">manager.line.biz</a></li>
+      <li>ใน LINE OA Manager → ตั้งค่า → Messaging API → กด "เปิดใช้ Messaging API"</li>
+      <li>เข้า <a href="https://developers.line.biz/console/" target="_blank" rel="noopener">LINE Developers Console</a> → เลือก Channel ของร้าน
+        <br>· แท็บ Basic settings: คัดลอก <b>Channel secret</b><br>· แท็บ Messaging API: กด Issue <b>Channel access token (long-lived)</b> แล้วคัดลอก</li>
+      <li>แท็บ Messaging API: วาง <b>Webhook URL</b> ด้านล่าง กด Verify แล้วเปิด "Use webhook"</li>
+      <li>ใน LINE OA Manager → ตอบกลับอัตโนมัติ: ปิด "ข้อความตอบกลับอัตโนมัติ" (ถ้าไม่อยากให้ข้อความอัตโนมัติของ LINE ตอบซ้ำ)</li></ol>`}
+    <label class="field"><span>Webhook URL (นำไปวางใน LINE Developers)</span>
+      <div class="actions"><input readonly value="${esc(d.webhook_url)}" style="flex:3;font-size:12px"><button type="button" class="btn sm" data-copy="${esc(d.webhook_url)}">คัดลอก</button></div></label>
+    <label class="field"><span>Channel secret${d.configured ? ' (เว้นว่างถ้าไม่เปลี่ยน)' : ' *'}</span><input name="channel_secret" autocomplete="off" spellcheck="false" ${d.configured ? '' : 'required'}></label>
+    <label class="field"><span>Channel access token${d.configured ? ' (เว้นว่างถ้าไม่เปลี่ยน)' : ' *'}</span><textarea name="channel_access_token" rows="2" autocomplete="off" spellcheck="false" ${d.configured ? '' : 'required'}></textarea>
+      <div class="hint">ระบบเข้ารหัสเก็บไว้ ไม่แสดงกลับมาอีก</div></label>
+    <button class="btn primary block">${d.configured ? 'บันทึกการเปลี่ยนแปลง' : 'เชื่อมต่อ LINE OA'}</button></form>`;
+}
+function recipientsHtml(d) {
+  return `<div class="card"><h2>LINE ที่รับแจ้งเตือน <button class="btn sm primary" data-linkme>+ เชื่อม LINE ของฉัน</button></h2>
+    ${d.recipients.length ? `<div class="list">${d.recipients.map((r) => `<div class="row" style="cursor:default"><span style="font-size:20px">💬</span><div class="main"><div class="title">${esc(r.display_name || 'LINE user')}</div><div class="meta">${r.app_user ? 'บัญชี ' + esc(r.app_user) + ' · ' : ''}${thDateTime(r.created_at)}</div></div><button class="x" data-unlink="${esc(r.line_user_id)}">✕</button></div>`).join('')}</div>
+      <button class="btn block" style="margin-top:10px" data-test>ส่งข้อความทดสอบ</button>` : '<div class="hint">ยังไม่มี กด "เชื่อม LINE ของฉัน" แล้วส่งรหัสเข้าแชท LINE OA</div>'}</div>`;
+}
+function showLinkCode(r, title, qrSrc = '') {
+  openSheet(`<h3>${title}</h3>
+    ${qrSrc ? `<img src="${qrSrc}" alt="QR เชื่อม LINE" style="width:220px;height:220px;display:block;margin:0 auto;background:#fff;border-radius:12px">` : ''}
+    <p style="text-align:center;margin:12px 0 4px">หรือส่งรหัสนี้เข้าแชท LINE ${esc(r.basic_id)}</p>
+    <div style="text-align:center;font:700 28px monospace;letter-spacing:3px;margin-bottom:12px">${esc(r.code)}</div>
+    ${r.chat_url ? `<a class="btn primary block" href="${esc(r.chat_url)}" target="_blank" rel="noopener">เปิดแชท LINE พร้อมรหัส</a>` : ''}
+    <p class="hint">รหัสใช้ได้ 7 วัน และใช้ได้ครั้งเดียว ถ้ายังไม่ได้เพิ่มเพื่อน LINE จะให้กดเพิ่มเพื่อนก่อน แล้วกดส่งข้อความ</p>
+    <button class="btn block" onclick="closeSheet();MODE === 'admin' ? bootAdmin() : route()">เสร็จแล้ว</button>`);
+}
+function mountCopy() { document.querySelectorAll('[data-copy]').forEach((b) => (b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copy); toast('คัดลอกแล้ว'); } catch { toast('คัดลอกไม่ได้ กรุณาคัดลอกเอง', true); } })); }
+
+async function pageLine() {
+  if (!isOwner()) throw new Error('เฉพาะเจ้าของร้าน');
+  const d = await api('GET', '/line');
+  after(() => {
+    mountCopy();
+    bindSubmit(document.getElementById('linef'), async (f) => { const r = await api('PUT', '/line', f); toast(`เชื่อมต่อแล้ว: ${r.bot_name}`); route(); });
+    const lm = document.querySelector('[data-linkme]');
+    if (lm) lm.onclick = async () => { try { const r = await api('POST', '/line/link-owner'); showLinkCode(r, 'เชื่อม LINE ของคุณเพื่อรับแจ้งเตือน', `/api/t/${SLUG}/line/qr.svg?code=${r.code}`); } catch (e) { toast(e.message, true); } };
+    document.querySelectorAll('[data-unlink]').forEach((b) => (b.onclick = async () => { if (!confirm('เลิกส่งแจ้งเตือนเข้า LINE นี้?')) return; await api('DELETE', `/line/recipients/${encodeURIComponent(b.dataset.unlink)}`); route(); }));
+    const t = document.querySelector('[data-test]');
+    if (t) t.onclick = async () => { try { const r = await api('POST', '/line/test'); toast(`ส่งแล้ว ${r.sent} คน`); } catch (e) { toast(e.message, true); } };
+    const pf = document.getElementById('prefs');
+    if (pf) pf.onchange = async () => {
+      const body = Object.fromEntries([...pf.querySelectorAll('input[type=checkbox]')].map((x) => [x.name, x.checked]));
+      try { await api('PUT', '/line/prefs', body); toast('บันทึกแล้ว'); } catch (e) { toast(e.message, true); }
+    };
+    const dc = document.getElementById('linedc');
+    if (dc) dc.onclick = async () => { if (!confirm('ยกเลิกการเชื่อม LINE OA? ลูกค้าและเจ้าของร้านที่เชื่อมไว้จะต้องเชื่อมใหม่')) return; await api('DELETE', '/line'); toast('ยกเลิกการเชื่อมแล้ว'); route(); };
+  });
+  const q = d.quota;
+  return `${head('แจ้งเตือนผ่าน LINE', 'ใช้ LINE Official Account ของร้านคุณเอง', '#more')}
+    ${d.configured ? `<div class="stats">
+      <div class="stat"><span>ส่งเดือนนี้ (จากระบบ)</span><b>${money(d.sent_this_month)}</b><span>ข้อความ</span></div>
+      <div class="stat"><span>โควตา LINE OA เดือนนี้</span><b style="font-size:20px">${q?.error ? '-' : `${money(q?.used ?? 0)}${q?.limit ? ' / ' + money(q.limit) : ''}`}</b><span>${q?.error ? esc(q.error) : q?.type === 'none' ? 'ไม่จำกัด' : 'ใช้แล้ว / ฟรีต่อเดือน'}</span></div></div>` : ''}
+    ${d.configured ? recipientsHtml(d) : ''}
+    ${d.configured ? `<form id="prefs" class="card"><h2>ส่งอะไรบ้าง</h2>
+      ${['เจ้าของร้าน', 'ลูกค้า'].map((who) => `<p class="hint" style="margin:6px 0">${who === 'ลูกค้า' ? 'ถึงลูกค้า (เฉพาะลูกค้าที่เชื่อม LINE แล้ว — กดเชื่อมได้ที่หน้าข้อมูลลูกค้า)' : 'ถึงเจ้าของร้าน (LINE ที่เชื่อมไว้ด้านบน)'}</p>
+        <div class="checks" style="max-height:none">${PREF_LABELS.filter((x) => x[2] === who).map(([k, l]) => `<label><input type="checkbox" name="${k}" ${d.prefs[k] ? 'checked' : ''}> ${l}</label>`).join('')}</div>`).join('')}
+      <p class="hint">ข้อความทุกข้อความนับในโควตาฟรีรายเดือนของ LINE OA ร้าน ถ้าลูกค้าเยอะ ควรปิดบางรายการ เช่น เตือนก่อน 2 ชั่วโมง</p></form>` : ''}
+    ${lineSetupHtml(d)}
+    ${d.configured ? '<button class="btn danger block" id="linedc">ยกเลิกการเชื่อม LINE OA</button>' : ''}`;
+}
+
+async function customerLineLink(id) {
+  try { const r = await api('POST', `/customers/${id}/line-link`); showLinkCode(r, 'ให้ลูกค้าสแกนเพื่อเชื่อม LINE', `/api/t/${SLUG}/line/qr.svg?code=${r.code}`); }
+  catch (e) { toast(e.message.includes('LINE OA') ? 'ร้านยังไม่ได้ตั้งค่า LINE OA — ให้เจ้าของร้านตั้งค่าที่ เมนู → แจ้งเตือนผ่าน LINE' : e.message, true); }
+}
+async function unlinkCustomerLine(id) {
+  if (!confirm('ยกเลิกการเชื่อม LINE ของลูกค้าคนนี้?')) return;
+  try { await api('DELETE', `/customers/${id}/line`); route(); } catch (e) { toast(e.message, true); }
+}
+
 // ------------------------------------------------------------------ platform admin
 async function bootAdmin() {
   document.title = 'SalonDesk Admin';
   if (!sessionStorage.getItem('sd_admin_key')) return adminLogin();
   const P = '/api/platform';
-  let list, bill, qr;
-  try { [list, bill, qr] = await Promise.all([api('GET', '/tenants', undefined, P).then((r) => r.tenants), api('GET', '/billing', undefined, P), api('GET', '/qr', undefined, P)]); }
+  let list, bill, qr, noti, line;
+  try {
+    [list, bill, qr, noti, line] = await Promise.all([api('GET', '/tenants', undefined, P).then((r) => r.tenants), api('GET', '/billing', undefined, P), api('GET', '/qr', undefined, P),
+      api('GET', '/notifications?limit=15', undefined, P), api('GET', '/line', undefined, P)]);
+  }
   catch (e) { sessionStorage.removeItem('sd_admin_key'); return adminLogin(e.message); }
   window._tenants = list;
   const subChip = (t) => {
@@ -1494,6 +1623,12 @@ async function bootAdmin() {
       <div class="checks"><label><input type="checkbox" name="enabled" ${qr.enabled ? 'checked' : ''}> เปิดให้ร้านจ่ายผ่าน QR</label></div>
       <p class="hint">ระบบตรวจสลิป: ${qr.slip_provider === 'easyslip' ? 'EasySlip' : qr.slip_provider === 'mock' ? 'โหมดทดสอบ' : 'ยังไม่ตั้งค่า (ทุกสลิปจะรอให้คุณตรวจเอง)'}</p>
       <button class="btn primary block" style="margin-top:8px">บันทึก</button></form>
+    <div class="card"><h2>การแจ้งเตือน ${noti.unread ? `<span class="chip bad">${noti.unread} ใหม่</span>` : ''} ${noti.unread ? '<button class="btn sm" id="adreadall">อ่านทั้งหมด</button>' : ''}</h2>${notiList(noti.notifications)}</div>
+    <details class="card"><summary><b>แจ้งเตือนเข้า LINE ของคุณ ${line.configured ? `<span class="chip ok">${esc(line.bot_name)}</span>` : '<span class="chip muted">ยังไม่ตั้งค่า</span>'}</b></summary>
+      <p class="hint">ใช้ LINE OA ของคุณเอง (แยกจากของร้าน) เพื่อรับแจ้งเมื่อมีร้านสมัครใหม่ มีสลิปรอตรวจ หรือมีร้านจ่ายเงิน</p>
+      ${line.configured ? `<div class="list">${line.recipients.map((r) => `<div class="row" style="cursor:default">💬<div class="main"><div class="title">${esc(r.display_name || 'LINE user')}</div></div><button class="x" data-adunlink="${esc(r.line_user_id)}">✕</button></div>`).join('')}</div>
+        <div class="actions" style="margin:10px 0"><button class="btn primary" id="adlinkme">+ เชื่อม LINE ของฉัน</button>${line.recipients.length ? '<button class="btn" id="adtest">ส่งทดสอบ</button>' : ''}</div>` : ''}
+      ${lineSetupHtml(line, 'ad')}</details>
     <div class="card"><h2>ตั้งค่าการทดลองใช้</h2>
       <form id="trialf" class="actions"><input name="trial_days" type="number" min="0" max="365" value="${bill.trial_days}" style="flex:2"><button class="btn primary">บันทึก</button></form>
       <p class="hint">จำนวนวันทดลองใช้ฟรีของร้านที่สมัครใหม่ ใส่ 0 = ต้องชำระเงินก่อนเข้าใช้</p></div>
@@ -1516,6 +1651,12 @@ async function bootAdmin() {
     <button class="btn block" style="margin-top:16px" onclick="sessionStorage.removeItem('sd_admin_key');location.reload()">ออกจากระบบแอดมิน</button>`;
   bindSubmit(document.getElementById('tf'), async (d) => { const r = await api('POST', '/tenants', d, P); toast(`สร้างร้านแล้ว: ${r.url}`); bootAdmin(); });
   bindSubmit(document.getElementById('trialf'), async (d) => { await api('PUT', '/settings', d, P); toast('บันทึกแล้ว'); bootAdmin(); });
+  mountCopy();
+  bindSubmit(document.getElementById('adlinef'), async (d) => { const r = await api('PUT', '/line', d, P); toast(`เชื่อมต่อแล้ว: ${r.bot_name}`); bootAdmin(); });
+  const ar = document.getElementById('adreadall'); if (ar) ar.onclick = async () => { await api('POST', '/notifications/read', { all: true }, P); bootAdmin(); };
+  const al = document.getElementById('adlinkme'); if (al) al.onclick = async () => { try { showLinkCode(await api('POST', '/line/link', {}, P), 'เชื่อม LINE ของคุณ'); } catch (e) { toast(e.message, true); } };
+  const at = document.getElementById('adtest'); if (at) at.onclick = async () => { try { const r = await api('POST', '/line/test', {}, P); toast(`ส่งแล้ว ${r.sent} คน`); } catch (e) { toast(e.message, true); } };
+  document.querySelectorAll('[data-adunlink]').forEach((b) => (b.onclick = async () => { if (!confirm('เลิกส่งแจ้งเตือนเข้า LINE นี้?')) return; await api('DELETE', `/line/recipients/${encodeURIComponent(b.dataset.adunlink)}`, undefined, P); bootAdmin(); }));
   const qf = document.getElementById('qrf');
   bindSubmit(qf, async (d) => { const r = await api('PUT', '/qr', { ...d, enabled: qf.enabled.checked }, P); toast(r.info ? `บันทึกแล้ว: ${r.info.label}` : 'บันทึกแล้ว'); bootAdmin(); });
   const qi = qf.querySelector('[data-qrimg]');

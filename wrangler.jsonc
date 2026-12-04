@@ -22,6 +22,8 @@
     // "false" = ปิดหน้าสมัครร้านใหม่ (/signup) ให้สร้างร้านได้จากหน้า /admin อย่างเดียว
     "SIGNUP_ENABLED": "true"
   },
+  // ทุก 15 นาที: เตือนลูกค้าก่อนนัด, สรุปยอด 21:00, อวยพรวันเกิด, เตือนแพ็กเกจใกล้หมด
+  "triggers": { "crons": ["*/15 * * * *"] },
   "observability": { "enabled": true }
   // secrets (ตั้งด้วย npx wrangler secret put <ชื่อ>):
   //   PLATFORM_ADMIN_KEY  รหัสเข้าหน้า /admin
