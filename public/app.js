@@ -1803,3 +1803,19 @@ if (MODE === 'shop') bootShop();
 else if (MODE === 'admin') bootAdmin();
 else if (MODE === 'signup') renderSignup();
 else renderLanding();
+
+// Forgiving input for shop codes and usernames: trims pasted spaces and lowercases, so a stray space
+// or an auto-capitalised first letter no longer fails the browser's "match the requested format" check.
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement) || !/^(slug|username|owner_username)$/.test(el.name)) return;
+  const v = el.value.trim().toLowerCase().replace(/\s+/g, el.name === 'slug' ? '-' : '');
+  if (v !== el.value) el.value = v;
+});
+document.addEventListener('invalid', (e) => {
+  const el = e.target;
+  if (!(el instanceof HTMLInputElement)) return;
+  if (el.name === 'slug' && el.validity.patternMismatch) el.setCustomValidity('ใช้ a-z ตัวเล็ก ตัวเลข และขีด - เท่านั้น ยาว 3–40 ตัว และห้ามขึ้นต้นหรือลงท้ายด้วยขีด');
+  else if (/username$/.test(el.name) && el.validity.patternMismatch) el.setCustomValidity('ใช้ a-z ตัวเล็ก ตัวเลข จุด _ หรือ - ยาว 3–40 ตัว (ห้ามมีภาษาไทยหรือช่องว่าง)');
+}, true);
+document.addEventListener('input', (e) => { if (e.target instanceof HTMLInputElement) e.target.setCustomValidity(''); }, true);
