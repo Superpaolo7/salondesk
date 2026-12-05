@@ -161,6 +161,60 @@ function applyTheme(theme) {
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', v['--brand']);
 }
 
+// Home-screen icon: the owner's browser draws the shop's icon (brand colour + logo) and uploads it
+// whenever the colour or logo changes; staff and customers just get the stored PNG.
+let iconBusy = false;
+async function ensureShopIcon() {
+  if (MODE !== 'shop' || !S.shop || S.me?.role !== 'owner' || iconBusy || !window.salonIconSvg) return;
+  const brand = themeVars(S.shop.theme)['--brand'];
+  const sig = `v1|${brand}|${S.shop.logo_version || 0}`;
+  if (S.shop.icon_sig === sig) return;
+  iconBusy = true;
+  try {
+    let logo = '';
+    if (S.shop.logo_version) {
+      const b = await (await fetch(logoUrl(), { credentials: 'same-origin' })).blob();
+      logo = await new Promise((ok) => { const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(b); });
+    }
+    const svg = salonIconSvg({ brand, logo, size: 512 });
+    const img = new Image();
+    await new Promise((ok, no) => { img.onload = ok; img.onerror = no; img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); });
+    const cv = document.createElement('canvas'); cv.width = cv.height = 512;
+    cv.getContext('2d').drawImage(img, 0, 0, 512, 512);
+    const png = await new Promise((ok) => cv.toBlob(ok, 'image/png'));
+    const res = await fetch(`/api/t/${SLUG}/icon?sig=${encodeURIComponent(sig)}`, { method: 'PUT', headers: { 'content-type': 'image/png' }, body: png, credentials: 'same-origin' });
+    const d = await res.json();
+    if (d.ok) { S.shop.icon_version = d.icon_version; S.shop.icon_sig = d.icon_sig; setTouchIcon(S.shop); }
+  } catch (e) { console.warn('icon', e); }
+  iconBusy = false;
+}
+let installEvt = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; document.querySelector('[data-install]')?.removeAttribute('hidden'); });
+const isStandalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+function installCard() {
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const icon = `/api/t/${SLUG}/icon.png?v=${S.shop.icon_version || 0}`;
+  return `<div id="installc" class="card"><h2>ติดตั้งแอปบนมือถือ</h2>
+    <div style="display:flex;gap:14px;align-items:center">
+      <img src="${icon}" alt="" data-icon style="width:72px;height:72px;border-radius:17px;box-shadow:0 4px 14px rgba(0,0,0,.18)">
+      <div style="flex:1">${isStandalone() ? '<p class="hint" style="margin:0">ติดตั้งแล้ว ✓ เปิดจากไอคอนบนหน้าจอได้เลย</p>' : ios
+        ? '<p class="hint" style="margin:0">เปิดหน้านี้ใน <b>Safari</b> → กดปุ่ม <b>แชร์</b> (สี่เหลี่ยมมีลูกศรขึ้น) → <b>เพิ่มไปยังหน้าจอโฮม</b></p>'
+        : '<p class="hint" style="margin:0 0 8px">Chrome: กดเมนู ⋮ → <b>ติดตั้งแอป</b> หรือ <b>เพิ่มลงในหน้าจอหลัก</b></p><button class="btn primary sm" data-install hidden>ติดตั้งเลย</button>'}</div></div>
+    ${isOwner() ? '<p class="hint" style="margin:10px 0 0">ไอคอนใช้สีธีมและโลโก้ร้านของคุณ เปลี่ยนโลโก้หรือสีแล้วไอคอนจะอัปเดตเอง (เครื่องที่ติดตั้งไปแล้วอาจต้องลบแล้วติดตั้งใหม่)</p>' : ''}</div>`;
+}
+function mountInstallCard() {
+  const b = document.querySelector('[data-install]');
+  if (!b) return;
+  if (installEvt) b.hidden = false;
+  b.onclick = async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; b.hidden = true; };
+}
+function setTouchIcon(shop) {
+  const ic = document.querySelector('#installc [data-icon]');
+  if (ic) ic.src = `/api/t/${SLUG}/icon.png?v=${shop.icon_version || 0}`;
+  const at = document.querySelector('link[rel=apple-touch-icon]');
+  if (at && MODE === 'shop') at.href = `/api/t/${SLUG}/icon.png?v=${shop.icon_version || 0}`;
+}
+
 function applyBranding(shop) {
   applyTheme(shop.theme);
   document.title = shop.name;
@@ -209,6 +263,7 @@ async function bootShop() {
     applyBranding(me.shop);
     window.addEventListener('hashchange', route);
     route();
+    setTimeout(ensureShopIcon, 1500);
   } catch (e) {
     if (e.status === 404 || e.status === 403) $app.innerHTML = `<div class="login"><div class="card"><h1>SalonDesk</h1><div class="error">${esc(e.message)}</div></div></div>`;
     else if (e.status !== 401) $app.innerHTML = `<div class="error">${esc(e.message)}</div>`;
@@ -236,6 +291,7 @@ async function renderLogin() {
     window.removeEventListener('hashchange', route);
     window.addEventListener('hashchange', route);
     route();
+    setTimeout(ensureShopIcon, 1500);
   });
 }
 
@@ -902,6 +958,7 @@ async function pageSettings() {
     if (sf) bindSubmit(sf, async (d) => { await api('PUT', '/shop', d); S.shop.name = d.name; S.shop.phone = d.phone; applyBranding(S.shop); toast('บันทึกข้อมูลร้านแล้ว'); });
     const lf = document.getElementById('logof');
     if (lf) mountLogoForm(lf);
+    mountInstallCard();
     const tf = document.getElementById('themef');
     if (tf) mountThemeEditor(tf);
     bindSubmit(document.getElementById('pwf'), async (d) => {
@@ -916,6 +973,7 @@ async function pageSettings() {
         <div style="flex:1"><p class="hint" style="margin:0 0 8px">PNG / JPG / WebP ภาพสี่เหลี่ยมจัตุรัสจะสวยที่สุด ระบบย่อให้อัตโนมัติ แสดงที่หน้าล็อกอิน หน้าหลัก และไอคอนแท็บ</p>
           <div class="actions"><label class="btn primary sm">เลือกรูป<input type="file" accept="image/png,image/jpeg,image/webp" hidden data-file></label>
           ${S.shop.logo_version ? '<button class="btn sm danger" data-del>ลบโลโก้</button>' : ''}</div></div></div></div>` : ''}
+    ${installCard()}
     ${isOwner() ? themeEditor() : ''}
     ${isOwner() ? `<form id="shopf" class="card"><h2>ข้อมูลร้าน</h2>
       <label class="field"><span>ชื่อร้าน</span><input name="name" required maxlength="100" value="${esc(S.shop.name)}"></label>
@@ -1119,7 +1177,7 @@ function mountThemeEditor(box) {
   box.querySelector('[data-reset]').onclick = () => { applyTheme(saved); route(); };
   box.querySelector('[data-save]').onclick = async (e) => {
     e.target.disabled = true;
-    try { const r = await api('PUT', '/theme', draft); S.shop.theme = r.theme; applyTheme(r.theme); toast('บันทึกหน้าตาร้านแล้ว'); }
+    try { const r = await api('PUT', '/theme', draft); S.shop.theme = r.theme; applyTheme(r.theme); toast('บันทึกหน้าตาร้านแล้ว'); ensureShopIcon(); }
     catch (ex) { toast(ex.message, true); } finally { e.target.disabled = false; }
   };
   markAccent();
@@ -1161,13 +1219,13 @@ function mountLogoForm(box) {
       const res = await fetch(`/api/t/${SLUG}/logo`, { method: 'PUT', headers: { 'content-type': blob.type }, body: blob, credentials: 'same-origin' });
       const d = await res.json();
       if (!d.ok) throw new Error(d.error);
-      S.shop.logo_version = d.logo_version; applyBranding(S.shop); toast('อัปเดตโลโก้แล้ว'); route();
+      S.shop.logo_version = d.logo_version; applyBranding(S.shop); toast('อัปเดตโลโก้แล้ว'); route(); ensureShopIcon();
     } catch (e) { toast(e.message, true); }
   };
   const del = box.querySelector('[data-del]');
   if (del) del.onclick = async () => {
     if (!confirm('ลบโลโก้ร้าน?')) return;
-    try { await api('DELETE', '/logo'); S.shop.logo_version = 0; applyBranding(S.shop); toast('ลบโลโก้แล้ว'); route(); } catch (e) { toast(e.message, true); }
+    try { await api('DELETE', '/logo'); S.shop.logo_version = 0; applyBranding(S.shop); toast('ลบโลโก้แล้ว'); route(); ensureShopIcon(); } catch (e) { toast(e.message, true); }
   };
 }
 

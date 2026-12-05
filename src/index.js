@@ -38,7 +38,10 @@ export default {
     if (!path.startsWith('/api/')) {
       // SPA entry points
       if (path === '/' || /^\/(admin|signup)\/?$/.test(path) || /^\/t\/[^/]+\/?$/.test(path)) {
-        return env.ASSETS.fetch(new Request(new URL('/', url), { headers: request.headers }));
+        const page = await env.ASSETS.fetch(new Request(new URL('/', url), { headers: request.headers }));
+        const m = path.match(/^\/t\/([^/]+)\/?$/);
+        if (m && env.DB) return withShopHead(env, m[1].toLowerCase(), page);
+        return page;
       }
       return env.ASSETS.fetch(request);
     }
@@ -247,7 +250,7 @@ on('PUT', '/api/platform/tenants/:id', async (c, b) => {
 // ------------------------------------------------------------------ auth
 on('GET', '/api/t/:slug/info', async (c) => ({ shop: shopPublic(c.tenant) }), T);
 
-const shopPublic = (t) => ({ name: t.name, slug: t.slug, phone: t.phone, logo_version: t.logo_version || 0, theme: parseTheme(t.theme) });
+const shopPublic = (t) => ({ name: t.name, slug: t.slug, phone: t.phone, logo_version: t.logo_version || 0, icon_version: t.icon_version || 0, icon_sig: t.icon_sig || '', theme: parseTheme(t.theme) });
 
 // ---------- shop theme: only known values are stored, so nothing user-typed ever reaches CSS
 const THEME_PRESETS = ['rose', 'minimal', 'ocean', 'sage', 'gold', 'blush', 'lavender', 'midnight', 'noir'];
@@ -1047,6 +1050,74 @@ on('DELETE', '/api/platform/line/recipients/:uid', async (c) => {
   await c.db.prepare('DELETE FROM line_recipients WHERE tenant_id=? AND line_user_id=?').bind(PLATFORM, c.params.uid).run();
   return {};
 }, { platform: true });
+
+// ------------------------------------------------------------------ home-screen app icon & manifest
+// The owner's browser renders the icon (brand colours + logo) to PNG and uploads it; we only store
+// and serve it. iOS reads apple-touch-icon from the HTML, so /t/:slug/ gets per-shop head tags.
+const DEFAULT_BRAND = '#7a3e48';
+const ICON_MAX_BYTES = 600 * 1024;
+const htmlAttr = (v) => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+async function withShopHead(env, slug, page) {
+  let t = null;
+  try {
+    await ensureSchema(env.DB);
+    t = await env.DB.prepare("SELECT name, slug, icon_version, theme FROM tenants WHERE slug=? AND status='active'").bind(slug).first();
+  } catch {}
+  if (!t) return page;
+  const base = `/api/t/${t.slug}`;
+  const brand = parseTheme(t.theme).brand || DEFAULT_BRAND;
+  const head = `<link rel="manifest" href="${base}/manifest.webmanifest">` +
+    `<link rel="apple-touch-icon" href="${base}/icon.png?v=${t.icon_version || 0}">` +
+    `<meta name="apple-mobile-web-app-title" content="${htmlAttr(t.name.slice(0, 30))}">`;
+  return new HTMLRewriter()
+    .on('link[rel=manifest], link[rel=apple-touch-icon], meta[name=apple-mobile-web-app-title]', { element: (e) => e.remove() })
+    .on('meta[name=theme-color]', { element: (e) => e.setAttribute('content', brand) })
+    .on('title', { element: (e) => e.setInnerContent(t.name) })
+    .on('head', { element: (e) => e.append(head, { html: true }) })
+    .transform(page);
+}
+
+on('GET', '/api/t/:slug/manifest.webmanifest', async (c) => {
+  const t = c.tenant, base = `/t/${t.slug}/`;
+  const brand = parseTheme(t.theme).brand || DEFAULT_BRAND;
+  const icon = t.icon_version
+    ? [{ src: `/api/t/${t.slug}/icon.png?v=${t.icon_version}`, sizes: '512x512', type: 'image/png', purpose: 'any' },
+       { src: `/api/t/${t.slug}/icon.png?v=${t.icon_version}`, sizes: '512x512', type: 'image/png', purpose: 'maskable' }]
+    : [{ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+       { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+       { src: '/icons/maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }];
+  const m = {
+    id: base, name: t.name, short_name: [...t.name].slice(0, 12).join(''), lang: 'th',
+    start_url: `${base}#home`, scope: base, display: 'standalone', orientation: 'portrait',
+    background_color: '#ffffff', theme_color: brand, icons: icon,
+  };
+  return new Response(JSON.stringify(m), { headers: { 'content-type': 'application/manifest+json', 'cache-control': 'public, max-age=300' } });
+}, T);
+
+on('GET', '/api/t/:slug/icon.png', async (c) => {
+  const row = await c.db.prepare("SELECT data FROM tenant_assets WHERE tenant_id=? AND kind='icon'").bind(c.tenant.id).first();
+  if (!row) return Response.redirect(new URL('/icons/apple-touch-icon.png', c.url), 302);
+  return new Response(new Uint8Array(row.data), {
+    headers: {
+      'content-type': 'image/png', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'",
+      'cache-control': c.url.searchParams.has('v') ? 'public, max-age=31536000, immutable' : 'public, max-age=300',
+    },
+  });
+}, T);
+
+on('PUT', '/api/t/:slug/icon', async (c) => {
+  const buf = new Uint8Array(await c.request.arrayBuffer());
+  if (!buf.length || buf.length > ICON_MAX_BYTES) fail(400, 'ไฟล์ไอคอนไม่ถูกต้อง');
+  if (sniffImage(buf) !== 'image/png') fail(400, 'ไอคอนต้องเป็น PNG');
+  const sig = (c.url.searchParams.get('sig') || '').slice(0, 80);
+  await c.db.batch([
+    c.db.prepare(`INSERT INTO tenant_assets(tenant_id,kind,mime,data,updated_at) VALUES(?,'icon','image/png',?,datetime('now'))
+      ON CONFLICT(tenant_id,kind) DO UPDATE SET data=excluded.data, updated_at=excluded.updated_at`).bind(c.tenant.id, buf),
+    c.db.prepare('UPDATE tenants SET icon_version=icon_version+1, icon_sig=? WHERE id=?').bind(sig, c.tenant.id),
+  ]);
+  const v = await c.db.prepare('SELECT icon_version FROM tenants WHERE id=?').bind(c.tenant.id).first('icon_version');
+  return { icon_version: v, icon_sig: sig };
+}, O);
 
 // ------------------------------------------------------------------ shop logo
 const LOGO_MAX_BYTES = 300 * 1024;
